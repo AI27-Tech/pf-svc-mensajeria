@@ -1,5 +1,17 @@
 # CHANGELOG
 
+## 2026-12-04 12:05 — Sube pf-pkg-platform-go a v0.1.13: migrate aplica el módulo en una transacción bajo advisory lock (DT-37)
+
+**Resumen:** `pf-pkg-platform-go` pasa de `v0.1.9` a `v0.1.13`. Lo que afecta a mensajeria es DT-37: `migrate.Aplicar` aplica todos los archivos del módulo en una sola transacción con `pg_advisory_xact_lock` y `lock_timeout` de 10 s. Un fallo revierte el módulo completo y dos corridas simultáneas de `cmd/migrate` se serializan.
+
+**Compatibilidad:** las firmas de `migrate` no cambian y no hubo que tocar código. `cmd/migrate` ya cumple el nuevo contrato: abre una sola `*pgx.Conn` (tiene `Begin`) y el resolver la devuelve para todos los roles. Las versiones `v0.1.10` a `v0.1.12` solo cambian `tools/arch-test` (aristas de `procesamiento`, DEC-159); `arch-test` del CI sigue fijado en `@v0.1.1` y también pasa con `@v0.1.13`.
+
+**Fuera de alcance:** el `ALTER ROLE svc_mensajeria SET search_path` de `cmd/migrate` sigue fuera de `Aplicar` y fuera del lock.
+
+**Archivos modificados:**
+- `go.mod`, `go.sum`
+- `CHANGELOG.md`
+
 ## 2026:11:25 13:07: El Administrador activa emergencias y atiende el chat del viaje (DEC-152)
 
 **Resumen:** El Administrador activa emergencias internas, consulta la bandeja de viajes y puede leer, reclamar, escribir y liberar su propio reclamo en una conversación de viaje.
