@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## 2026-12-08 11:28 — Prueba: mensajeria no consume `viaje.condicion_*` (SIN_SENAL, DEC-166)
+
+**Resumen:** nueva prueba que fija que `TiposViajeContratados` no incluye `viaje.condicion_abierta` ni `viaje.condicion_cerrada`. Con `SIN_SENAL` (DEC-166, `operacion` v0.1.26) esos eventos ya tienen productor; al no consumirlos, `SIN_SENAL` no llega a la conversación ni a la bandeja. Sin cambio de comportamiento.\n\n**Archivos:** `internal/consumidores/condicion_test.go` (nuevo).
+
 ## 2026-12-04 12:05 — Sube pf-pkg-platform-go a v0.1.13: migrate aplica el módulo en una transacción bajo advisory lock (DT-37)
 
 **Resumen:** `pf-pkg-platform-go` pasa de `v0.1.9` a `v0.1.13`. Lo que afecta a mensajeria es DT-37: `migrate.Aplicar` aplica todos los archivos del módulo en una sola transacción con `pg_advisory_xact_lock` y `lock_timeout` de 10 s. Un fallo revierte el módulo completo y dos corridas simultáneas de `cmd/migrate` se serializan.
