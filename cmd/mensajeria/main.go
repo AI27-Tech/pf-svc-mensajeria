@@ -9,10 +9,13 @@
 // según BUS_DRIVER (bus/driver, DEC-150 #3) y verifica los tokens con el JWKS.
 // El almacenamiento de objetos real (adjuntos) sigue en espera de ADR 32.
 //
-// NO DESPLEGAR HASTA E0-T14 1b: este cmd todavía no aplica la revocación de
-// sesión (sin RevocationChecker en el middleware, sin consumidor de
-// sesion.revocada ni Deps.Revocacion). Un token revocado sigue válido aquí hasta
-// que venza. Ver docs/historias-tecnicas/v1/E0-fundamentos-plataforma.md.
+// Revocación de sesión (E0-T14 paso 1b, ADR 26): el reemisor convierte el evento
+// durable sesion.revocada en difusión por Redis a todas las réplicas, cada una
+// con su proyección de tombstones, snapshot al arrancar y fallback a identidad.
+//
+// NO DESPLEGAR todavía: falta el token de servicio real (hoy es estático, atajo
+// declarado) y el paso 2, donde core deja de componer mensajeria. Ver
+// docs/historias-tecnicas/v1/E0-fundamentos-plataforma.md y el README.
 package main
 
 import (
@@ -37,6 +40,7 @@ import (
 	mensajeria "github.com/AI27-Tech/pf-svc-mensajeria"
 	catalogoshttp "github.com/AI27-Tech/pf-svc-mensajeria/adapters/http/catalogos"
 	identidadhttp "github.com/AI27-Tech/pf-svc-mensajeria/adapters/http/identidad"
+	revocacionhttp "github.com/AI27-Tech/pf-svc-mensajeria/adapters/http/revocacion"
 )
 
 const (
@@ -52,6 +56,10 @@ const (
 	// envEmisor es el `iss` esperado de todo token; mismo nombre y semántica
 	// que core (JWT_ISSUER, obligatoria, sin valor por omisión).
 	envEmisor = "JWT_ISSUER"
+	// nombreReemisor es el consumidor durable del reemisor de sesion.revocada. DEBE
+	// diferir del de core ("reemisor-broadcast"): mientras core componga mensajeria,
+	// una cola no puede leerse desde dos desplegables.
+	nombreReemisor = "mensajeria-reemisor-broadcast"
 	// envDisponibleMinutos es N de DEC-128 en minutos; vacío o inválido, 30.
 	envDisponibleMinutos = "MENSAJERIA_DISPONIBLE_MINUTOS"
 )
@@ -115,47 +123,61 @@ func run() error {
 		return err
 	}
 
-	// Alcances por HTTP hacia identidad (DEC-149 #20): reconstruyen la proyección
-	// de alcance al arrancar. Exige token de servicio.
-	alcances, err := identidadhttp.NewAlcancesHTTP(os.Getenv(envIdentidadBase), nuevoDoerConToken(os.Getenv(envIdentidadToken), nil))
+	// Alcances y revocación por HTTP hacia identidad (DEC-149 #20, DEC-051): ambos
+	// exigen token de servicio, el mismo doer.
+	doer := nuevoDoerConToken(os.Getenv(envIdentidadToken), nil)
+	alcances, err := identidadhttp.NewAlcancesHTTP(os.Getenv(envIdentidadBase), doer)
+	if err != nil {
+		return err
+	}
+	revocacion, err := revocacionhttp.NewRevocacionHTTP(os.Getenv(envIdentidadBase), doer)
 	if err != nil {
 		return err
 	}
 
-	// Bus real según BUS_DRIVER. Mensajeria solo usa el bus durable (outbox y
-	// consumidores), así que no abre la difusión por Redis hasta 1b.
-	puertos, cerrarBus, err := busdriver.Abrir(ctx, registroDelContrato(), os.Getenv, busdriver.SinDifusion())
+	// Bus real según BUS_DRIVER, con difusión a las réplicas (con aws, REDIS_URL).
+	puertos, cerrarBus, err := busdriver.Abrir(ctx, registroDelContrato(), os.Getenv)
 	if err != nil {
 		return fmt.Errorf("abrir el bus: %w", err)
 	}
 	defer cerrarBus()
 
 	// Verificación local de JWT contra el JWKS del IdP (ADR 26): firma,
-	// expiración, `aud` e `iss`. Sin RevocationChecker hasta 1b.
+	// expiración, `aud` e `iss`; la revocación la aplica el RevocationChecker del módulo.
 	verificador := auth.NewVerifier(cfg.JWKSURL, os.Getenv(envAudiencia), 0)
 	autenticador := verificadorConEmisor{Authenticator: verificador, emisor: os.Getenv(envEmisor)}
 
 	mod, err := mensajeria.New(
 		mensajeria.Pools{Chat: poolChat, Despacho: poolDespacho},
-		mensajeria.Deps{Catalogos: cat, Alcances: alcances, VentanaDisponible: ventanaDisponible(), Publisher: puertos.Publisher, Subscriber: puertos.Subscriber},
+		mensajeria.Deps{Catalogos: cat, Alcances: alcances, Revocacion: revocacion, Broadcaster: puertos.Broadcaster, VentanaDisponible: ventanaDisponible(), Publisher: puertos.Publisher, Subscriber: puertos.Subscriber},
 	)
 	if err != nil {
 		return err
 	}
 
+	chequeo := mod.Revocacion()
+	if chequeo == nil {
+		// Sin él un token revocado seguiría válido: no se arranca.
+		return errors.New("el bus no entregó Broadcaster: no se puede aplicar la revocación de sesiones")
+	}
 	srv := server.New(cfg.HTTPAddr, server.WithLogger(logger))
-	montarProtegidas(srv.Mux(), mod.Routes, autenticador)
+	montarProtegidas(srv.Mux(), mod.Routes, autenticador, chequeo)
 	srv.Registry().RegisterCheck("db_chat", poolChat.CheckFunc())
 	srv.Registry().RegisterCheck("db_despacho", poolDespacho.CheckFunc())
 
 	// Arrancar los Workers() embebidos (ADR 29). Corren hasta que se cancele el
 	// contexto del grupo; su readiness (incluida la convergencia de
 	// mensajeria-alcance) se registra en el mismo health.Registry. Sin los workers
-	// del bus de core (reemisor y latido): necesitan el Broadcaster, que llega en 1b.
+	// del bus (reemisor y latido, ADR 29 §3) se agregan abajo.
 	workersCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
 	verificador.IniciarRefrescoProactivo(workersCtx)
 	workers := mod.Workers()
+	busWorkers, err := workersDelBus(puertos)
+	if err != nil {
+		return err
+	}
+	workers = append(workers, busWorkers...)
 	workersListos := make(chan error, 1)
 	go func() {
 		err := worker.RunGroup(workersCtx, srv.Registry(), workers...)
@@ -174,6 +196,19 @@ func run() error {
 	// Cierre ordenado: drenar los workers antes de que los defer cierren el bus y los pools.
 	cancelWorkers()
 	return errors.Join(errServidor, <-workersListos)
+}
+
+// workersDelBus son los del bus en la raíz (ADR 29 §3), como en core: el
+// reemisor convierte el durable sesion.revocada en difusión a todas las réplicas
+// y el latido mantiene viva la señal de frescura del canal. Con N réplicas, los N
+// reemisores compiten por el mismo consumidor durable: cada revocación la reemite
+// una sola y la difusión la entrega a todas.
+func workersDelBus(p busdriver.Puertos) ([]worker.Worker, error) {
+	reemisor, err := bus.NuevoReemisor(p.Subscriber, p.Broadcaster, nombreReemisor, bus.SensibilidadAmplia, []string{"sesion.revocada"})
+	if err != nil {
+		return nil, fmt.Errorf("construir reemisor de revocación: %w", err)
+	}
+	return []worker.Worker{reemisor, bus.NuevoEmisorHeartbeat(p.Broadcaster, 0)}, nil // 0 = 5 s
 }
 
 // variablesDelBus son las variables que se exigen al arrancar para el bus: solo
@@ -198,10 +233,10 @@ func registroDelContrato() bus.Registry {
 
 // montarProtegidas monta las rutas del módulo (todas bajo /api/) detrás del
 // middleware de autenticación. /health y /ready quedan fuera: no exigen token.
-func montarProtegidas(mux *http.ServeMux, rutas func(*http.ServeMux), a auth.Authenticator) {
+func montarProtegidas(mux *http.ServeMux, rutas func(*http.ServeMux), a auth.Authenticator, rev auth.RevocationChecker) {
 	api := http.NewServeMux()
 	rutas(api)
-	mux.Handle("/api/", auth.Middleware(a, nil)(api))
+	mux.Handle("/api/", auth.Middleware(a, rev)(api))
 }
 
 // verificadorConEmisor rechaza el token cuyo `iss` no es el emisor esperado.
