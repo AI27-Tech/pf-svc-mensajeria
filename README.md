@@ -206,7 +206,8 @@ identidad. Un corte de Redis pierde las revocaciones publicadas durante el corte
    primera señal del canal (el latido llega cada 5 s), y deja de serlo tras más de
    15 s sin señal. Mientras no es fresca, cada petición con sesión no marcada
    consulta `obtenerSesion`; si identidad no responde, se rechaza (fail-closed).
-   Así una réplica que aún no converge no da por buena una sesión revocada.
+   Esto cubre solo hasta el primer latido (≤ 5 s); lo que impide que una réplica
+   sin snapshot reciba tráfico es `/ready`, que sigue en 503 hasta converger.
 5. **Sin Broadcaster no arranca**: el cmd falla si el bus no entrega difusión, y
    `mensajeria.New` devuelve error si recibe `Deps.Broadcaster` sin
    `Deps.Revocacion` (sin fallback la proyección fallaría abierta con el canal

@@ -238,7 +238,9 @@ func main() {
 	a := lanzar(18081)
 	defer func() { _ = a.Process.Kill() }()
 	_, _ = esperar(10*time.Second, func() bool { return ready(18081) != -1 })
-	time.Sleep(3 * time.Second)
+	// 2 s y no más: el primer latido llega a los 5 s del arranque y volvería fresca
+	// a la réplica antes de la comprobación de abajo.
+	time.Sleep(2 * time.Second)
 	check(ready(18081) == 503, "A: /ready = 503 mientras el snapshot no converge (obtuve %d)", ready(18081))
 	// Sin converger ni señal del canal la réplica no se da por fresca: un token
 	// revocado que llegue directo al puerto se rechaza por el fallback a identidad.
