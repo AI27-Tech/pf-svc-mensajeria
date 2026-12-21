@@ -297,6 +297,7 @@ func main() {
 	defer reanudarRedis()
 	fmt.Println("... Redis detenido; esperando 20 s para que el canal quede obsoleto")
 	time.Sleep(20 * time.Second)
+	check(ready(18081) == 200 && ready(18082) == 200, "Redis pausado: /ready sigue 200 en A y B (obtuve %d y %d)", ready(18081), ready(18082))
 	antes := consultasObtener.Load()
 	revocadasDurables.Store(sesionFallbk, true) // revocada solo en identidad: el canal no pudo avisar
 	check(llamar(18081, sesionFallbk) == 401, "canal obsoleto: sesión revocada solo en identidad = 401 por fallback")
@@ -305,6 +306,10 @@ func main() {
 	identidadCaida.Store(true)
 	check(llamar(18081, sesionViva) == 401, "canal obsoleto + identidad caída = 401 (fail-closed)")
 	identidadCaida.Store(false)
+
+	reanudarRedis()
+	time.Sleep(2 * time.Second)
+	check(ready(18081) == 200 && ready(18082) == 200, "tras unpause de Redis: /ready sigue 200 en A y B (obtuve %d y %d)", ready(18081), ready(18082))
 
 	if fallos > 0 {
 		fmt.Printf("\n%d comprobaciones fallaron\n", fallos)

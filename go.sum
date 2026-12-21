@@ -1,7 +1,7 @@
 github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go v0.1.0-tracer.46 h1:wC3W8tSj2GP7qfa7sijwlHWI1tA4IkfDnzII3OzIVy0=
 github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go v0.1.0-tracer.46/go.mod h1:JlGX2WLFfC1+gxIhO+I47U002vqxhrjgCKXZZ4+wmY8=
-github.com/AI27-Tech/pf-pkg-platform-go v0.1.17 h1:AR7LZPn1wBq1y7/eCH4v0ECGmGueZKlf1Cpwx+XQ43E=
-github.com/AI27-Tech/pf-pkg-platform-go v0.1.17/go.mod h1:s1o+ewWxLir0pwj6XmDYRQu709dKudYmSvCt3xbiy1U=
+github.com/AI27-Tech/pf-pkg-platform-go v0.1.18 h1:LfYfzdi3d5h9EX/+gFqNPWLvZcoWlU/PPqswPRHF1Bg=
+github.com/AI27-Tech/pf-pkg-platform-go v0.1.18/go.mod h1:s1o+ewWxLir0pwj6XmDYRQu709dKudYmSvCt3xbiy1U=
 github.com/RaveNoX/go-jsoncommentstrip v1.0.0/go.mod h1:78ihd09MekBnJnxpICcwzCMzGrKSKYe4AqU6PDYYpjk=
 github.com/apapsch/go-jsonmerge/v2 v2.0.0 h1:axGnT1gRIfimI7gJifB699GoE/oq+F2MU7Dml6nw9rQ=
 github.com/apapsch/go-jsonmerge/v2 v2.0.0/go.mod h1:lvDnEdqiQrp0O42VQGgmlKpxL1AP2+08jFMw88y4klk=

@@ -19,6 +19,9 @@ generan en el proceso; no hay secretos reales.
 - Reiniciar una réplica no rehabilita la sesión revocada.
 - Con Redis pausado 20 s: fallback a identidad; identidad caída es 401
   (fail-closed).
+- Con Redis pausado, `/ready` sigue en 200 en las dos réplicas ya convergidas, y
+  tras `unpause` también (plataforma v0.1.18: el corte no saca réplicas del
+  balanceador; la degradación la cubre el fallback).
 
 ## Cómo correrlo
 
