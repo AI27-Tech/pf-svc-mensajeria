@@ -208,6 +208,9 @@ identidad. Un corte de Redis pierde las revocaciones publicadas durante el corte
    consulta `obtenerSesion`; si identidad no responde, se rechaza (fail-closed).
    Esto cubre solo hasta el primer latido (≤ 5 s); lo que impide que una réplica
    sin snapshot reciba tráfico es `/ready`, que sigue en 503 hasta converger.
+   `/ready` espera la primera suscripción de Redis (plataforma v0.1.18); ya
+   convergida, un corte de Redis no la pone en 503 y la degradación la cubre este
+   fallback por frescura de 15 s (ADR 26 §5), no el balanceador.
 5. **Sin Broadcaster no arranca**: el cmd falla si el bus no entrega difusión, y
    `mensajeria.New` devuelve error si recibe `Deps.Broadcaster` sin
    `Deps.Revocacion` (sin fallback la proyección fallaría abierta con el canal

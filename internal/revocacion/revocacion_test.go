@@ -240,21 +240,22 @@ func TestReconstructorNotReadyHastaConverger(t *testing.T) {
 	}
 }
 
-// Tras converger, Ready sigue la salud de la suscripción: si el canal la pierde,
-// la réplica vuelve a not-ready. (La frescura NO tumba Ready a propósito: con el
-// canal obsoleto el fallback a identidad ya protege y sacar del balanceador a
-// todas las réplicas por un corte de Redis sería peor.)
-func TestReadyCaeTrasConvergerSiLaSuscripcionFalla(t *testing.T) {
+// Tras converger, el reconstructor delega Ready en la suscripción: lo que ella
+// reporte, él lo expone. Qué reporta la suscripción real de Redis es de
+// plataforma (v0.1.18): espera la primera suscripción y después un corte de
+// Redis no la pone en 503; esa degradación la cubre el fallback por frescura de
+// 15 s (ADR 26 §5). Aquí solo se prueba la delegación, con una suscripción falsa.
+func TestReadyDelegaEnLaSuscripcionTrasConverger(t *testing.T) {
 	c := &consultaFalsa{}
 	s := &suscripcionFalsa{}
 	r := NuevoReconstructor(s, c, NuevaProyeccion(time.Now, c))
 	cancel, espera := correr(r)
 	ctx := context.Background()
 	esperarHasta(t, "converge", func() bool { return r.Ready(ctx) == nil })
-	e := errors.New("redis caído")
+	e := errors.New("suscripción no lista")
 	s.errReady.Store(&e)
-	if err := r.Ready(ctx); err == nil || !strings.Contains(err.Error(), "redis caído") {
-		t.Fatalf("Ready debe reflejar la suscripción: %v", err)
+	if err := r.Ready(ctx); err == nil || !strings.Contains(err.Error(), "suscripción no lista") {
+		t.Fatalf("Ready debe delegar en la suscripción: %v", err)
 	}
 	cancel()
 	_ = espera()

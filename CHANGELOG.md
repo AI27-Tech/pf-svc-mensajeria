@@ -1,5 +1,22 @@
 # CHANGELOG
 
+## 2026-12-21 17:05 — Sube `pf-pkg-platform-go` a v0.1.18 y alinea los textos de readiness de la difusión Redis (E0-T14 1b)
+
+**Resumen:** con v0.1.18 el `Ready` de la difusión Redis ya no hace Ping: espera la primera suscripción y después un corte de Redis no pone `/ready` en 503. La degradación la cubre el fallback por frescura de 15 s (ADR 26 §5). Se corrigen los comentarios y la prueba que decían lo contrario. Sin cambio de comportamiento del servicio.
+
+**Cambios:**
+- `go.mod`/`go.sum`: `pf-pkg-platform-go` v0.1.17 a v0.1.18 (`go build ./...` sin renombrados).
+- `internal/revocacion/revocacion_test.go`: `TestReadyCaeTrasConvergerSiLaSuscripcionFalla` pasa a `TestReadyDelegaEnLaSuscripcionTrasConverger`; el comentario dice que solo prueba la delegación del reconstructor.
+- `README.md`: `/ready` espera la primera suscripción y un corte posterior no lo tumba.
+- Arnés `test/e2e/revocacion/`: con Redis pausado `/ready` sigue 200 en A y B, y también tras `unpause`.
+- `internal/alcance` no cambia: su comentario solo dice que delega en la suscripción (cola durable, sin Redis).
+
+**Pruebas:** gofmt, vet, build, `go test -race ./...` (sin DB) y arch-test@v0.1.18 en verde; arnés e2e completo con moto, Redis 7 y Postgres 17 y el binario del pin nuevo: todas las comprobaciones pasan.
+
+**No probado:** el arnés contra v0.1.17 (que la nueva comprobación falle con el pin viejo); SNS/SQS y ElastiCache reales.
+
+**Archivos modificados:** `go.mod`, `go.sum`, `internal/revocacion/revocacion_test.go`, `README.md`, `test/e2e/revocacion/main.go`, `test/e2e/revocacion/README.md`, `CHANGELOG.md`.
+
 ## 2026-12-21 14:52 — Atiende la revisión semántica del PR #88: reintento observable, réplica nueva no fresca y límites declarados (E0-T14 1b)
 
 **Resumen:** el reintento del snapshot de revocación tiene backoff, jitter, log y observa el error de la suscripción; una réplica nueva ya no se da por fresca antes de recibir señal del canal; `mensajeria.New` rechaza `Broadcaster` sin `Revocacion`. El README y el CHANGELOG ponen las condiciones junto a la promesa de «< 30 s» y declaran los límites conocidos con su consecuencia.
