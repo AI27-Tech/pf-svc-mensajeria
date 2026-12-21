@@ -155,7 +155,8 @@ temporal hasta las credenciales de Cognito; ver abajo), `JWKS_URL`, `JWT_AUDIENC
 `JWT_ISSUER`,
 `HTTP_ADDR`, `SERVICE_NAME`, y las del bus (`BUS_DRIVER` y las de
 `pf-pkg-platform-go/bus/driver`: `NATS_URL`, o `BUS_AWS_TEMA_AMPLIA`,
-`BUS_AWS_TEMA_RESTRINGIDA` y `BUS_AWS_COLAS`; sin `REDIS_URL` hasta 1b).
+`BUS_AWS_TEMA_RESTRINGIDA`, `BUS_AWS_COLAS` y `REDIS_URL`, la difusión de
+revocaciones a las réplicas).
 `JWT_ISSUER` es obligatoria, igual que en `core`: un token con otro `iss` se
 rechaza (el verificador de plataforma no lo valida; la guarda vive en
 `verificadorConEmisor`).
@@ -174,6 +175,109 @@ variable está vacía o es solo espacios.
 así que no hay un check barato; con el JWKS caído todo `/api/` responde 401 y
 `/ready` sigue verde. Quien monte el ALB debe saberlo. Se cierra cuando
 `platform-go` exponga un check de claves.
+
+## Revocación de sesión (E0-T14 1b, ADR 26)
+
+Cada réplica de `cmd/mensajeria` aplica la revocación sin consultar a identidad
+en cada petición. **La promesa tiene condiciones:** una sesión revocada se rechaza
+en todas las réplicas en menos de 30 s (ADR 26 §6; medido ~0,1 s en local)
+**solo si** el canal de difusión (Redis) estuvo conectado desde que la réplica
+arrancó hasta la revocación, y la sesión revocada sigue en el snapshot de
+identidad. Un corte de Redis pierde las revocaciones publicadas durante el corte
+(ver «Límites conocidos» abajo, primero).
+
+1. **Evento a difusión.** El reemisor (consumidor durable
+   `mensajeria-reemisor-broadcast`, tipo `sesion.revocada`, superficie amplia)
+   convierte el evento en difusión por Redis. Con N réplicas compiten por la
+   misma cola: una reemite y la difusión llega a todas. El nombre **difiere** del
+   de `core` (`reemisor-broadcast`) porque `core` aún compone mensajeria y una
+   cola no puede leerse desde dos desplegables. Un latido cada 5 s mantiene la
+   señal de frescura.
+2. **Proyección por réplica** (`internal/revocacion`): tombstones en memoria
+   alimentados por la difusión. `auth.Middleware` la consulta y responde 401
+   «sesión revocada».
+3. **Snapshot al arrancar** (`listarRevocadas`, paginado). `/ready` es 503 con
+   `mensajeria-revocacion` en falla (con la causa, sin URL) hasta converger. Si
+   falla, reintenta con backoff exponencial con jitter (2 s, 4 s, … tope 30 s) y
+   deja un `warn` por intento con la causa (sin URL ni token). Si la suscripción
+   al canal muere mientras tanto, el worker termina con ese error. Cancelar el
+   contexto corta el reintento.
+4. **Canal obsoleto o réplica nueva.** Una réplica no es fresca hasta recibir su
+   primera señal del canal (el latido llega cada 5 s), y deja de serlo tras más de
+   15 s sin señal. Mientras no es fresca, cada petición con sesión no marcada
+   consulta `obtenerSesion`; si identidad no responde, se rechaza (fail-closed).
+   Esto cubre solo hasta el primer latido (≤ 5 s); lo que impide que una réplica
+   sin snapshot reciba tráfico es `/ready`, que sigue en 503 hasta converger.
+5. **Sin Broadcaster no arranca**: el cmd falla si el bus no entrega difusión, y
+   `mensajeria.New` devuelve error si recibe `Deps.Broadcaster` sin
+   `Deps.Revocacion` (sin fallback la proyección fallaría abierta con el canal
+   obsoleto).
+
+Camino del evento: outbox, SNS, SQS, reemisor, Redis y proyección; ~0,1 s medido
+en local con moto y Redis. La suscripción al canal se **lanza** antes del
+snapshot, pero nada confirma que esté activa: eso mitiga la ventana entre
+snapshot y canal, no la cierra.
+
+### Límites conocidos
+
+Ninguno de estos se resuelve en este PR. Los tres primeros son los mismos que
+tienen `operacion` y `bff` y se atienden en plataforma.
+
+1. **Sin catch-up tras un corte de Redis.** La difusión es efímera. Una sesión
+   revocada mientras la réplica no recibía el canal queda sin tombstone en esa
+   réplica: con un corte menor a 15 s ni siquiera hay fallback; con uno mayor el
+   fallback solo cubre las peticiones durante el corte. Cuando el canal vuelve, el
+   latido restablece la frescura y **esa sesión se acepta otra vez hasta que expire
+   su JWT**, o hasta reiniciar la réplica (el snapshot la trae). Solo `alcance`
+   hace catch-up por cursor; la revocación no.
+2. **404 de `obtenerSesion` permite** (igual que `realtime`). Es seguro mientras
+   identidad no borre sesiones revocadas antes de que expire el JWT que las porta.
+   Hoy se cumple: `identidad.sesion` es tombstone de retención larga, sin DELETE
+   ni purga en V1 (`0002_grants.sql`, ADR 26 §4). Si identidad introduce purga,
+   hay que revisar este punto.
+3. **Tokens sin `sesion_id` no se revisan.** `auth.Middleware` (plataforma) solo
+   llama al checker si el claim viene. Los tokens de usuario que emite identidad
+   lo traen; un token de otro origen sin el claim pasa sin consulta.
+4. **El fallback no tiene caché ni singleflight** y no guarda tombstone cuando
+   identidad confirma una revocación: con el canal obsoleto, cada petición de cada
+   réplica llama a identidad (hasta 2 s) y una caída de Redis se convierte en
+   carga sobre identidad. Mejora pendiente: marcar en positivo y un caché corto
+   de «vigente».
+5. **Los tombstones no se purgan** al pasar su `expira_en`; la expiración del JWT
+   los vuelve inocuos y la memoria crece con las revocaciones de la vida del
+   proceso.
+6. **`mensajeria-alcance` no reintenta su snapshot.** Con identidad caída al
+   arrancar, el pod queda en 503 por ese worker hasta reiniciar; el reintento de
+   revocación no cambia ese resultado.
+7. **El latido prueba que Redis entrega, no que el reemisor consuma de SQS.** Si
+   la cola se atrasa o caen todos los reemisores, la proyección se ve fresca y las
+   revocaciones no llegan. Falta una alerta sobre la antigüedad de la cola.
+8. `listarAlcances` envuelve el error de red con la URL (previo a este PR), y esa
+   causa también sale en `/ready`.
+
+### Prueba de extremo a extremo
+
+`test/e2e/revocacion/` (módulo aparte, no entra a `go test ./...`): dos réplicas
+del binario real contra moto, Redis y Postgres. Ver su README.
+
+## Antes de desplegar `cmd/mensajeria`
+
+Ya no falta: bus real, alcances, verificación de token (firma, `aud`, `iss`) y
+revocación de sesión (con las condiciones y límites de arriba). Sigue faltando:
+
+- **Token de servicio real.** `IDENTIDAD_SERVICE_TOKEN` es estático y vence;
+  `listarAlcances`, `listarRevocadas` y `obtenerSesion` lo exigen. Reemplazar por
+  client credentials de Cognito (E0-T11 y E4).
+- **Paso 2 de E0-T14:** `core` deja de componer mensajeria (módulo, workers y
+  pool `svc_mensajeria`). Mientras `core` la componga, dos relays de outbox y dos
+  juegos de consumidores leerían las mismas colas.
+- **Infraestructura del bus** (Daniel): la cola `mensajeria-reemisor-broadcast`
+  con su DLQ, suscrita a `sesion.revocada` en el tema amplio, **y su entrada en
+  `BUS_AWS_COLAS`** (con `aws`, sin esa clave el arranque falla con «sin cola o
+  DLQ configuradas para el consumidor»); `REDIS_URL` (sin ella, `BUS_DRIVER=aws`
+  no abre). Con `BUS_DRIVER=nats` la difusión va por NATS y no hay `REDIS_URL`.
+- **Rutas de identidad solo internas** (E0-T15) y `emergencia.liberada` en el
+  contrato, ver el CHANGELOG.
 
 `MENSAJERIA_DISPONIBLE_MINUTOS` (opcional, 30 por defecto) es *N* de DEC-128:
 minutos sin actividad tras los que el dueño de un cliente deja de estar
