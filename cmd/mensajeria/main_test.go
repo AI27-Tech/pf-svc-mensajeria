@@ -16,6 +16,8 @@ import (
 	"github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/registro"
 	"github.com/AI27-Tech/pf-pkg-platform-go/auth"
 	"github.com/AI27-Tech/pf-pkg-platform-go/bus"
+	busdriver "github.com/AI27-Tech/pf-pkg-platform-go/bus/driver"
+	"github.com/AI27-Tech/pf-pkg-platform-go/bus/memory"
 	"github.com/AI27-Tech/pf-pkg-platform-go/server"
 	"github.com/AI27-Tech/pf-pkg-platform-go/worker"
 	mensajeria "github.com/AI27-Tech/pf-svc-mensajeria"
@@ -209,11 +211,18 @@ func TestListarAlcancesNoFiltraTokenNiURL(t *testing.T) {
 type autenticadorFalso struct{}
 
 func (autenticadorFalso) VerifyToken(_ context.Context, tok string) (*auth.Claims, error) {
-	if tok != "bueno" {
-		return nil, errors.New("inválido")
+	switch tok {
+	case "bueno":
+		return &auth.Claims{Subject: "s1", SesionID: "viva"}, nil
+	case "revocado":
+		return &auth.Claims{Subject: "s1", SesionID: "muerta"}, nil
 	}
-	return &auth.Claims{Subject: "s1"}, nil
+	return nil, errors.New("inválido")
 }
+
+type revocadorFalso struct{}
+
+func (revocadorFalso) Revocada(_ context.Context, id string) bool { return id == "muerta" }
 
 func TestMontarProtegidas(t *testing.T) {
 	// Servidor real: /health y /ready los registra server.New en el mux raíz.
@@ -226,7 +235,7 @@ func TestMontarProtegidas(t *testing.T) {
 			}
 			w.WriteHeader(204)
 		})
-	}, autenticadorFalso{})
+	}, autenticadorFalso{}, revocadorFalso{})
 
 	casos := []struct {
 		ruta, authz string
@@ -237,7 +246,8 @@ func TestMontarProtegidas(t *testing.T) {
 		{"/api/v1/x", "", 401},
 		{"/api/v1/x", "Bearer malo", 401},
 		{"/api/v1/x", "Bearer bueno", 204},
-		{"/api/v1/inexistente", "", 401}, // sin token ni se revela qué rutas existen
+		{"/api/v1/x", "Bearer revocado", 401}, // firma válida, sesión revocada
+		{"/api/v1/inexistente", "", 401},      // sin token ni se revela qué rutas existen
 	}
 	for _, c := range casos {
 		req := httptest.NewRequest(http.MethodGet, c.ruta, nil)
@@ -304,5 +314,59 @@ func TestVerificadorConEmisor(t *testing.T) {
 				t.Fatal("se esperaba rechazo por iss")
 			}
 		})
+	}
+}
+
+// El reemisor de mensajeria no puede compartir cola con el de core
+// ("reemisor-broadcast"): mientras core componga mensajeria, una cola no se lee
+// desde dos desplegables.
+func TestWorkersDelBusReemisorPropioYLatido(t *testing.T) {
+	if nombreReemisor == "reemisor-broadcast" {
+		t.Fatal("el consumidor del reemisor debe diferir del de core")
+	}
+	b := memory.Nuevo(registroDelContrato(), memory.Opciones{})
+	ws, err := workersDelBus(busdriver.Puertos{Publisher: b, Subscriber: b, Broadcaster: b})
+	if err != nil || len(ws) != 2 {
+		t.Fatalf("ws=%d err=%v", len(ws), err)
+	}
+	if ws[1].Name() != "bus-heartbeat" {
+		t.Errorf("el segundo worker debe ser el latido, es %q", ws[1].Name())
+	}
+}
+
+// Sin Broadcaster el módulo no entrega checker y la raíz no arranca (no falla abierto).
+func TestRevocacionDelModuloExigeBroadcaster(t *testing.T) {
+	m, err := mensajeria.New(mensajeria.Pools{}, mensajeria.Deps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := revocacionDelModulo(m); err == nil || c != nil || !strings.Contains(err.Error(), "Broadcaster") {
+		t.Fatalf("sin Broadcaster debe fallar: c=%v err=%v", c, err)
+	}
+	b := memory.Nuevo(registroDelContrato(), memory.Opciones{})
+	m, err = mensajeria.New(mensajeria.Pools{}, mensajeria.Deps{Broadcaster: b, Revocacion: revocacionVacia{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := revocacionDelModulo(m); err != nil || c == nil {
+		t.Fatalf("con Broadcaster y Revocacion debe entregar el checker: %v", err)
+	}
+}
+
+type revocacionVacia struct{}
+
+func (revocacionVacia) ListarRevocadas(context.Context) ([]string, error)   { return nil, nil }
+func (revocacionVacia) ObtenerSesion(context.Context, string) (bool, error) { return false, nil }
+
+// Con aws la difusión es por Redis: sin REDIS_URL el bus no abre, lo dice por
+// nombre y no filtra ningún valor de las demás variables.
+func TestBusAwsSinRedisURLFalla(t *testing.T) {
+	env := map[string]string{
+		"BUS_DRIVER": "aws", "BUS_AWS_TEMA_AMPLIA": "arn:aws:sns:x:1:amplia.fifo",
+		"BUS_AWS_TEMA_RESTRINGIDA": "arn:aws:sns:x:1:restringida.fifo", "BUS_AWS_COLAS": `{"c":{"url":"SECRETO-URL","dlq_url":"d"}}`,
+	}
+	_, _, err := busdriver.Abrir(context.Background(), registroDelContrato(), func(k string) string { return env[k] })
+	if err == nil || !strings.Contains(err.Error(), "REDIS_URL") || strings.Contains(err.Error(), "SECRETO-URL") {
+		t.Fatalf("debe nombrar REDIS_URL sin filtrar valores: %v", err)
 	}
 }

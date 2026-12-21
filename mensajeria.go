@@ -31,9 +31,11 @@ package mensajeria
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
+	"github.com/AI27-Tech/pf-pkg-platform-go/auth"
 	"github.com/AI27-Tech/pf-pkg-platform-go/bus"
 	"github.com/AI27-Tech/pf-pkg-platform-go/outbox"
 	"github.com/AI27-Tech/pf-pkg-platform-go/pgxpool"
@@ -51,6 +53,7 @@ import (
 	"github.com/AI27-Tech/pf-svc-mensajeria/internal/emergencias"
 	"github.com/AI27-Tech/pf-svc-mensajeria/internal/pool"
 	"github.com/AI27-Tech/pf-svc-mensajeria/internal/reclamos"
+	"github.com/AI27-Tech/pf-svc-mensajeria/internal/revocacion"
 	"github.com/AI27-Tech/pf-svc-mensajeria/internal/vinculo"
 )
 
@@ -76,8 +79,14 @@ type Deps struct {
 	// resolver.
 	Catalogos CatalogosLector
 	// Revocacion es la arista restringida a identidad (DEC-051). Opcional en el
-	// esqueleto.
+	// esqueleto, pero New la exige si hay Broadcaster.
 	Revocacion RevocacionPort
+	// Broadcaster es la difusión de sesion.revocada a todas las réplicas (ADR 26
+	// §3). Con él, el módulo construye la proyección de tombstones, su consumidor,
+	// la precarga por snapshot y el fallback a identidad; por eso exige
+	// Revocacion (New devuelve error si falta). Revocacion() la expone al
+	// middleware de la raíz. Nil: sin revocación.
+	Broadcaster bus.Broadcaster
 	// Alcances es listarAlcances de identidad (DEC-149 #20): reconstruye al
 	// arrancar la proyección de alcance.cambiado. Solo se usa con Subscriber.
 	// Sin ella el consumidor arranca sin snapshot; sin Subscriber no hay
@@ -99,15 +108,17 @@ type Deps struct {
 
 // Module es la instancia construida del módulo mensajeria.
 type Module struct {
-	pools        Pools
-	deps         Deps
-	conversacion *conversacion.Servicio
-	reclamos     *reclamos.Servicio
-	autz         *autorizacion.Servicio
-	bandejas     *bandejas.Servicio
-	emergencias  *emergencias.Servicio
-	auditoria    *auditoria.Servicio
-	relayOutbox  worker.Worker // nil sin Publisher (standalone sin bus)
+	pools                Pools
+	deps                 Deps
+	conversacion         *conversacion.Servicio
+	reclamos             *reclamos.Servicio
+	autz                 *autorizacion.Servicio
+	bandejas             *bandejas.Servicio
+	emergencias          *emergencias.Servicio
+	auditoria            *auditoria.Servicio
+	relayOutbox          worker.Worker // nil sin Publisher (standalone sin bus)
+	revocacion           *revocacion.Proyeccion
+	consumidorRevocacion worker.Worker
 	// consumidorCatalogos es el worker durable de catalogo.actualizado que
 	// invalida la caché en proceso de clientes (E5-T5). nil sin Subscriber+Catalogos.
 	consumidorCatalogos worker.Worker
@@ -265,6 +276,24 @@ func New(p Pools, d Deps) (*Module, error) {
 		m.consumidorAlcance = wAlc
 	}
 
+	// Proyección de tombstones y su consumidor de la difusión (ADR 26 §3), con
+	// el fallback a identidad (§5) y la precarga por snapshot, not-ready hasta
+	// converger (§4).
+	if d.Broadcaster != nil {
+		// Sin Revocacion no hay fallback ni snapshot: con el canal obsoleto la
+		// proyección aceptaría tokens revocados (falla abierto). No se permite.
+		if d.Revocacion == nil {
+			return nil, errors.New("mensajeria: Deps.Broadcaster exige Deps.Revocacion (sin él, la revocación falla abierto con el canal obsoleto)")
+		}
+		consulta := revocacion.Consulta(d.Revocacion)
+		m.revocacion = revocacion.NuevaProyeccion(time.Now, consulta)
+		cons, err := revocacion.NuevoConsumidor(d.Broadcaster, m.revocacion)
+		if err != nil {
+			return nil, err
+		}
+		m.consumidorRevocacion = revocacion.NuevoReconstructor(cons, consulta, m.revocacion)
+	}
+
 	return m, nil
 }
 
@@ -305,10 +334,12 @@ func (m *Module) Routes(mux *http.ServeMux) {
 //     destino de una transferencia de la solicitud (DEC-148 #31);
 //   - el consumidor durable de alcance.cambiado (DEC-149 #20), envuelto por la
 //     reconstrucción con listarAlcances si hay Deps.Alcances: su Ready es
-//     not-ready hasta converger (worker alcance.NombreWorker).
+//     not-ready hasta converger (worker alcance.NombreWorker);
+//   - con Deps.Broadcaster, el consumidor de la difusión de sesion.revocada
+//     (worker revocacion.NombreWorker), envuelto por la precarga del snapshot. El reemisor y el latido los arranca la raíz.
 //
-// Pendiente de cableado: sesion.revocada y los eventos de identidad para la
-// proyección de membresía, y viaje.acceso_revocado (su productor no existe en
+// Pendiente de cableado: los eventos de identidad para la proyección de
+// membresía, y viaje.acceso_revocado (su productor no existe en
 // operacion todavía; E3-T1 lo marca bloqueado).
 //
 // NO devuelve worker de despacho externo (DEC-023 #2): la mampara existe en
@@ -336,7 +367,20 @@ func (m *Module) Workers() []worker.Worker {
 	if m.consumidorAlcance != nil {
 		ws = append(ws, m.consumidorAlcance)
 	}
+	if m.consumidorRevocacion != nil {
+		ws = append(ws, m.consumidorRevocacion)
+	}
 	return ws
+}
+
+// Revocacion devuelve el RevocationChecker que la raíz pasa a auth.Middleware
+// (ADR 26 §3), o nil si no hay Deps.Broadcaster. Una raíz de producción debe
+// tratar el nil como error de arranque: sin él, un token revocado sigue válido.
+func (m *Module) Revocacion() auth.RevocationChecker {
+	if m.revocacion == nil {
+		return nil
+	}
+	return m.revocacion
 }
 
 // NOTA — SIN Consultas(): 00 dice que Consultas() existe solo si el módulo es
