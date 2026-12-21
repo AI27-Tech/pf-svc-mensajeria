@@ -139,18 +139,22 @@ cliente (DEC-023).
 
 ## Pendiente de ADR 32 (on-premise)
 
-Adaptador real del broker y del almacenamiento de objetos (API S3). Mientras
-tanto `cmd/mensajeria` arranca sobre el bus en memoria de la plataforma para que
-el relay de outbox corra de verdad; el relay es agnóstico al nombre de tema.
+Almacenamiento de objetos real (API S3). El bus ya no está en espera:
+`cmd/mensajeria` abre el transporte según `BUS_DRIVER` (E0-T14 1a, DEC-182).
 
 ## Arranque
 
 - `cmd/api` — standalone (I5), sin `core` ni bus, sin Workers().
 - `cmd/mensajeria` — raíz de producción (DEC-050 #2): mismo cableado HTTP +
-  `Workers()` embebidos.
+  `Workers()` embebidos, bus real, alcances por HTTP y verificación de token.
+  **No desplegar hasta E0-T14 1b** (sin revocación de sesión).
 
 Variables: `DB_MENSAJERIA_CHAT_URL`, `DB_MENSAJERIA_DESPACHO_URL`,
-`CATALOGOS_BASE_URL`, `HTTP_ADDR`, `SERVICE_NAME`.
+`CATALOGOS_BASE_URL`, `IDENTIDAD_BASE_URL`, `IDENTIDAD_SERVICE_TOKEN` (atajo
+temporal hasta las credenciales de Cognito), `JWKS_URL`, `JWT_AUDIENCE`,
+`HTTP_ADDR`, `SERVICE_NAME`, y las del bus (`BUS_DRIVER` y las de
+`pf-pkg-platform-go/bus/driver`: `NATS_URL`, o `BUS_AWS_TEMA_AMPLIA`,
+`BUS_AWS_TEMA_RESTRINGIDA` y `BUS_AWS_COLAS`; sin `REDIS_URL` hasta 1b).
 `MENSAJERIA_DISPONIBLE_MINUTOS` (opcional, 30 por defecto) es *N* de DEC-128:
 minutos sin actividad tras los que el dueño de un cliente deja de estar
 disponible.

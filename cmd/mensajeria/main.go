@@ -4,22 +4,30 @@
 // del proceso incluye la convergencia de los workers (p. ej. tombstones de
 // revocación, ADR 26) vía health.Registry.
 //
-// Scaffolding: abre los dos pools de svc_mensajeria, cablea el adaptador HTTP a
-// catalogos y arranca el módulo con un bus. El transporte real del broker queda
-// EN ESPERA de ADR 32 (propuesta: NATS JetStream); mientras tanto se usa el bus
-// en memoria de la plataforma (bus/memory) para que Workers() —hoy, el relay de
-// outbox— tenga transporte y arranque de verdad. El almacenamiento de objetos
-// real (adjuntos) también espera ADR 32. Sin replace ni adaptador de proveedor.
+// Cableado (E0-T14 paso 1a, DEC-182): abre los dos pools de svc_mensajeria,
+// el adaptador HTTP a catalogos y a identidad (listarAlcances), el bus real
+// según BUS_DRIVER (bus/driver, DEC-150 #3) y verifica los tokens con el JWKS.
+// El almacenamiento de objetos real (adjuntos) sigue en espera de ADR 32.
+//
+// NO DESPLEGAR HASTA E0-T14 1b: este cmd todavía no aplica la revocación de
+// sesión (sin RevocationChecker en el middleware, sin consumidor de
+// sesion.revocada ni Deps.Revocacion). Un token revocado sigue válido aquí hasta
+// que venza. Ver docs/historias-tecnicas/v1/E0-fundamentos-plataforma.md.
 package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/registro"
+	"github.com/AI27-Tech/pf-pkg-platform-go/auth"
 	"github.com/AI27-Tech/pf-pkg-platform-go/bus"
-	"github.com/AI27-Tech/pf-pkg-platform-go/bus/memory"
+	busdriver "github.com/AI27-Tech/pf-pkg-platform-go/bus/driver"
 	"github.com/AI27-Tech/pf-pkg-platform-go/config"
 	"github.com/AI27-Tech/pf-pkg-platform-go/observability"
 	"github.com/AI27-Tech/pf-pkg-platform-go/pgxpool"
@@ -27,12 +35,19 @@ import (
 	"github.com/AI27-Tech/pf-pkg-platform-go/worker"
 	mensajeria "github.com/AI27-Tech/pf-svc-mensajeria"
 	catalogoshttp "github.com/AI27-Tech/pf-svc-mensajeria/adapters/http/catalogos"
+	identidadhttp "github.com/AI27-Tech/pf-svc-mensajeria/adapters/http/identidad"
 )
 
 const (
 	envDBChat        = "DB_MENSAJERIA_CHAT_URL"
 	envDBDespacho    = "DB_MENSAJERIA_DESPACHO_URL"
 	envCatalogosBase = "CATALOGOS_BASE_URL"
+	envIdentidadBase = "IDENTIDAD_BASE_URL"
+	// envIdentidadToken es el token de servicio de las llamadas a identidad.
+	envIdentidadToken = "IDENTIDAD_SERVICE_TOKEN"
+	// envAudiencia es la audiencia técnica (`aud`) que todo token debe cumplir;
+	// mismo nombre que usan core y realtime.
+	envAudiencia = "JWT_AUDIENCE"
 	// envDisponibleMinutos es N de DEC-128 en minutos; vacío o inválido, 30.
 	envDisponibleMinutos = "MENSAJERIA_DISPONIBLE_MINUTOS"
 )
@@ -47,7 +62,9 @@ func main() {
 func run() error {
 	ctx := context.Background()
 
-	cfg, err := config.Load(envDBChat, envDBDespacho, envCatalogosBase)
+	requeridas := []string{envDBChat, envDBDespacho, envCatalogosBase, envIdentidadBase, envIdentidadToken, envAudiencia, config.EnvJWKSURL}
+	requeridas = append(requeridas, variablesDelBus(os.Getenv)...)
+	cfg, err := config.Load(requeridas...)
 	if err != nil {
 		return err
 	}
@@ -89,47 +106,111 @@ func run() error {
 		return err
 	}
 
-	// Bus en memoria mientras ADR 32 elige el broker. Es Publisher y Subscriber.
-	busMem := memory.Nuevo(registroPermisivo{}, memory.Opciones{})
+	// Alcances por HTTP hacia identidad (DEC-149 #20): reconstruyen la proyección
+	// de alcance al arrancar. Exige token de servicio.
+	alcances, err := identidadhttp.NewAlcancesHTTP(os.Getenv(envIdentidadBase), nuevoDoerConToken(os.Getenv(envIdentidadToken), nil))
+	if err != nil {
+		return err
+	}
+
+	// Bus real según BUS_DRIVER. Mensajeria solo usa el bus durable (outbox y
+	// consumidores), así que no abre la difusión por Redis hasta 1b.
+	puertos, cerrarBus, err := busdriver.Abrir(ctx, registroDelContrato(), os.Getenv, busdriver.SinDifusion())
+	if err != nil {
+		return fmt.Errorf("abrir el bus: %w", err)
+	}
+	defer cerrarBus()
+
+	// Verificación local de JWT contra el JWKS del IdP (ADR 26). Sin
+	// RevocationChecker hasta 1b.
+	verificador := auth.NewVerifier(cfg.JWKSURL, os.Getenv(envAudiencia), 0)
 
 	mod, err := mensajeria.New(
 		mensajeria.Pools{Chat: poolChat, Despacho: poolDespacho},
-		mensajeria.Deps{Catalogos: cat, VentanaDisponible: ventanaDisponible(), Publisher: busMem, Subscriber: busMem},
+		mensajeria.Deps{Catalogos: cat, Alcances: alcances, VentanaDisponible: ventanaDisponible(), Publisher: puertos.Publisher, Subscriber: puertos.Subscriber},
 	)
 	if err != nil {
 		return err
 	}
 
 	srv := server.New(cfg.HTTPAddr, server.WithLogger(logger))
-	mod.Routes(srv.Mux())
+	montarProtegidas(srv.Mux(), mod.Routes, verificador)
 	srv.Registry().RegisterCheck("db_chat", poolChat.CheckFunc())
 	srv.Registry().RegisterCheck("db_despacho", poolDespacho.CheckFunc())
 
 	// Arrancar los Workers() embebidos (ADR 29). Corren hasta que se cancele el
-	// contexto del grupo; su readiness se registra en el mismo health.Registry.
+	// contexto del grupo; su readiness (incluida la convergencia de
+	// mensajeria-alcance) se registra en el mismo health.Registry. Sin los workers
+	// del bus de core (reemisor y latido): necesitan el Broadcaster, que llega en 1b.
 	workersCtx, cancelWorkers := context.WithCancel(ctx)
 	defer cancelWorkers()
+	verificador.IniciarRefrescoProactivo(workersCtx)
 	workers := mod.Workers()
-	go func() {
-		if err := worker.RunGroup(workersCtx, srv.Registry(), workers...); err != nil {
-			logger.Error("grupo de workers terminó con error", slog.Any("error", err))
-		}
-	}()
+	workersListos := make(chan error, 1)
+	go func() { workersListos <- worker.RunGroup(workersCtx, srv.Registry(), workers...) }()
 	logger.Info("workers embebidos arrancados", slog.Int("n", len(workers)))
 
 	srv.MarkReady()
-	return srv.Start(ctx) // bloquea hasta señal; el defer cancela los workers
+	errServidor := srv.Start(ctx) // bloquea hasta señal
+
+	// Cierre ordenado: drenar los workers antes de que los defer cierren el bus y los pools.
+	cancelWorkers()
+	if err := <-workersListos; err != nil {
+		logger.Error("grupo de workers terminó con error", slog.Any("error", err))
+	}
+	return errServidor
 }
 
-// registroPermisivo es el bus.Registry que el bus en memoria exige. En este
-// arranque acepta todo y ordena por agregado (la clave de orden de ADR 29). El
-// registro REAL se genera desde el contrato y lo inyectará la raíz con el
-// adaptador del broker real (en espera de ADR 32); aquí solo basta para arrancar
-// el relay de outbox sobre el doble en memoria.
-type registroPermisivo struct{}
+// variablesDelBus son las variables que se exigen al arrancar para el bus: solo
+// NATS_URL, y solo con el driver por defecto (nats). Con aws o memory,
+// busdriver.Abrir valida y lista las suyas sin imprimir sus valores.
+func variablesDelBus(getenv func(string) string) []string {
+	if d := strings.TrimSpace(getenv(busdriver.EnvDriver)); d == "" || d == "nats" {
+		return []string{busdriver.EnvNATSURL}
+	}
+	return nil
+}
 
-func (registroPermisivo) Allowed(string, int) bool       { return true }
-func (registroPermisivo) OrderingKey(s bus.Sobre) string { return s.AgregadoID }
+// registroDelContrato traduce registro.Tipos (api-client-go) al bus.Registry.
+// Replica pf-svc-core/internal/busregistry: mensajeria no puede importar core.
+func registroDelContrato() bus.Registry {
+	registrados := make([]bus.TipoRegistrado, 0, len(registro.Tipos))
+	for _, t := range registro.Tipos {
+		registrados = append(registrados, bus.TipoRegistrado{Tipo: t.Tipo, Version: int(t.Version)})
+	}
+	return bus.NuevoRegistry(registrados)
+}
+
+// montarProtegidas monta las rutas del módulo (todas bajo /api/) detrás del
+// middleware de autenticación. /health y /ready quedan fuera: no exigen token.
+func montarProtegidas(mux *http.ServeMux, rutas func(*http.ServeMux), a auth.Authenticator) {
+	api := http.NewServeMux()
+	rutas(api)
+	mux.Handle("/api/", auth.Middleware(a, nil)(api))
+}
+
+// doerConToken agrega el token de servicio a cada petición hacia identidad.
+// shortcut: token estático por variable de entorno, reemplazar por client credentials de Cognito (E0-T11/E4).
+// El token no se registra ni viaja en los errores: http.Client solo reporta método y URL.
+type doerConToken struct {
+	token string
+	next  interface {
+		Do(*http.Request) (*http.Response, error)
+	}
+}
+
+func nuevoDoerConToken(token string, next *http.Client) doerConToken {
+	if next == nil {
+		next = &http.Client{Timeout: 10 * time.Second}
+	}
+	return doerConToken{token: strings.TrimSpace(token), next: next}
+}
+
+func (d doerConToken) Do(req *http.Request) (*http.Response, error) {
+	r := req.Clone(req.Context()) // un RoundTripper no debe mutar la petición original
+	r.Header.Set("Authorization", "Bearer "+d.token)
+	return d.next.Do(r)
+}
 
 // ventanaDisponible lee N (DEC-128) del entorno, en minutos.
 func ventanaDisponible() time.Duration {

@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 2026-12-21 13:40 — `cmd/mensajeria` con bus real, alcances por HTTP y verificación de token (E0-T14 paso 1a, DEC-182)
+
+**Resumen:** `cmd/mensajeria` deja el bus en memoria y el registro permisivo. Abre el bus según `BUS_DRIVER` (`bus/driver`, `SinDifusion`) con el registro del contrato, conecta `listarAlcances` de identidad a `Deps.Alcances` y monta el middleware de autenticación con JWKS sobre las rutas `/api/`. **Este binario no debe desplegarse hasta el paso 1b:** no aplica la revocación de sesión (el middleware va sin `RevocationChecker`).
+
+**Cambios:**
+- `pf-pkg-platform-go` pasa de `v0.1.13` a `v0.1.17`. `go build ./...` compila sin renombrados de constantes.
+- Bus: `busdriver.Abrir` con `registro.Tipos` del contrato (la conversión replica `pf-svc-core/internal/busregistry`). Sin Redis ni Broadcaster; por eso no entran los workers del bus de `core` (reemisor y latido). Cierre ordenado: se drenan los workers y luego se cierran el bus y los pools. Las variables de bus se validan sin imprimir URLs.
+- Alcances: `NewAlcancesHTTP(IDENTIDAD_BASE_URL, doer)`. El doer agrega `Authorization: Bearer` con `IDENTIDAD_SERVICE_TOKEN`. `shortcut: token estático por variable de entorno, reemplazar por client credentials de Cognito (E0-T11/E4)`. El token no se registra ni viaja en errores.
+- Autenticación: `auth.NewVerifier(JWKS_URL, JWT_AUDIENCE)` con refresco proactivo y `auth.Middleware(verificador, nil)` sobre `/api/`. `/health` y `/ready` quedan sin token.
+- Variables nuevas obligatorias: `IDENTIDAD_BASE_URL`, `IDENTIDAD_SERVICE_TOKEN`, `JWKS_URL`, `JWT_AUDIENCE` y las del bus (`NATS_URL` con el driver por omisión).
+- CI: `arch-test` sube de `@v0.1.1` a `@v0.1.17`, porque `v0.1.1` no trata `registro` como paquete compartido y marcaba el import como arista no declarada.
+
+**Pruebas:** `cmd/mensajeria/main_test.go` (registro, variables del bus, doer del token, middleware).
+
+**Archivos modificados:**
+- `cmd/mensajeria/main.go`, `cmd/mensajeria/main_test.go` (nuevo)
+- `go.mod`, `go.sum`, `.github/workflows/ci.yml`, `README.md`
+- `CHANGELOG.md`
+
 ## 2026-12-08 11:28 — Prueba: mensajeria no consume `viaje.condicion_*` (SIN_SENAL, DEC-166)
 
 **Resumen:** nueva prueba que fija que `TiposViajeContratados` no incluye `viaje.condicion_abierta` ni `viaje.condicion_cerrada`. Con `SIN_SENAL` (DEC-166, `operacion` v0.1.26) esos eventos ya tienen productor; al no consumirlos, `SIN_SENAL` no llega a la conversación ni a la bandeja. Sin cambio de comportamiento.\n\n**Archivos:** `internal/consumidores/condicion_test.go` (nuevo).

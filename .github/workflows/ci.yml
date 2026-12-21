@@ -77,4 +77,4 @@ jobs:
       # pf-pkg-platform-go/tools/arch-test/reglas.yaml, que ya declara la arista
       # mensajeria: [catalogos, identidad] (00 regla 5).
       - name: arch-test
-        run: go run github.com/AI27-Tech/pf-pkg-platform-go/tools/arch-test@v0.1.1 .
+        run: go run github.com/AI27-Tech/pf-pkg-platform-go/tools/arch-test@v0.1.17 .
