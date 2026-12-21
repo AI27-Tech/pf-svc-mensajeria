@@ -1,5 +1,49 @@
 # CHANGELOG
 
+## 2026-12-21 14:52 — Atiende la revisión semántica del PR #88: reintento observable, réplica nueva no fresca y límites declarados (E0-T14 1b)
+
+**Resumen:** el reintento del snapshot de revocación tiene backoff, jitter, log y observa el error de la suscripción; una réplica nueva ya no se da por fresca antes de recibir señal del canal; `mensajeria.New` rechaza `Broadcaster` sin `Revocacion`. El README y el CHANGELOG ponen las condiciones junto a la promesa de «< 30 s» y declaran los límites conocidos con su consecuencia.
+
+**Cambios:**
+- Reintento de la precarga: espera 2 s, 4 s, 8 s, 16 s y 30 s (tope), con jitter entre la mitad y el total de cada espera; un `warn` por fallo con la causa (sin URL ni token) y un `info` al converger. El bucle lee el error de la suscripción: si termina antes de converger, `Run` lo devuelve. Cancelar el contexto corta el reintento.
+- `NuevaProyeccion` ya no marca señal al crearse: sin señal del canal la réplica es obsoleta y consulta a identidad (fail-closed) hasta su primera señal (latido, ≤ 5 s con el canal sano). Efecto: una réplica nueva consulta a identidad esos primeros segundos.
+- `mensajeria.New` devuelve error si recibe `Deps.Broadcaster` sin `Deps.Revocacion` (antes fallaba abierto con el canal obsoleto).
+- `cmd/mensajeria`: `slog.SetDefault` con el logger JSON del proceso, para que el log del reintento salga en el mismo formato; `revocacionDelModulo` extrae la guarda «sin Broadcaster no arranca».
+- Arnés de extremo a extremo en `test/e2e/revocacion/` (módulo aparte, no entra a `go test ./...`), con README. Añade la comprobación de «réplica sin converger rechaza por fallback» y espera un latido antes de medir la difusión.
+- README: la promesa de «< 30 s» lleva sus condiciones; sección «Límites conocidos»; `BUS_AWS_COLAS` debe llevar la entrada `mensajeria-reemisor-broadcast`; `REDIS_URL` (y que con `nats` no aplica).
+
+**Límites conocidos (no se resuelven aquí):**
+- Sin catch-up tras un corte de Redis: una sesión revocada durante el corte se acepta de nuevo hasta que expire su JWT o se reinicie la réplica. Mismo límite que `operacion` y `bff`; se atiende en plataforma.
+- 404 de `obtenerSesion` permite (como `realtime`). Seguro mientras identidad no borre sesiones revocadas: hoy `identidad.sesion` no tiene DELETE ni purga en V1.
+- Tokens sin `sesion_id` no se revisan (lo decide `auth.Middleware` de plataforma).
+- El fallback no tiene caché ni singleflight y no guarda tombstone al confirmar una revocación.
+- Los tombstones no se purgan por `expira_en`; `mensajeria-alcance` no reintenta su snapshot; `listarAlcances` lleva la URL en el error de red (previo).
+
+**Pruebas:** réplica nueva no fresca hasta la primera señal; latido que llega (refresca, no marca) frente a ausencia de latido (canal obsoleto), con el bus en memoria y sin sleeps fijos; backoff 2-4-8-16-30-30-30 s y un `warn` por fallo sin URL; cancelación durante el reintento; error de la suscripción durante el reintento; la suscripción se lanza sin esperar al snapshot; `Ready` sigue a la suscripción tras converger; `New` con y sin `Broadcaster`/`Revocacion` (`Revocacion()` y worker `mensajeria-revocacion`); `revocacionDelModulo` sin Broadcaster; `BUS_DRIVER=aws` sin `REDIS_URL`. Arranque real con dos réplicas, moto, Redis 7 y Postgres 17: todas las comprobaciones pasan.
+
+**No probado:** SNS/SQS y ElastiCache reales, `nats`, carga, el claim `sesion_id` de un token real de Cognito, convivencia con el reemisor de `core`. El orden suscripción/snapshot solo se prueba como «se lanza antes», no como «está activa».
+
+**Archivos modificados:** `internal/revocacion/revocacion.go`, `internal/revocacion/revocacion_test.go`, `mensajeria.go`, `revocacion_cableado_test.go` (nuevo), `cmd/mensajeria/main.go`, `cmd/mensajeria/main_test.go`, `test/e2e/revocacion/` (nuevo), `README.md`, `CHANGELOG.md`.
+
+## 2026-12-21 14:37 — Revocación de sesión en `cmd/mensajeria`: adaptador HTTP, consumidor con difusión por Redis y `RevocationChecker` (E0-T14 1b, DEC-182, ADR 26)
+
+**Resumen:** `cmd/mensajeria` rechaza un token cuya sesión se revocó (401 «sesión revocada») en todas las réplicas, se declara not-ready hasta converger el snapshot y cae a identidad tras 15 s sin señal del canal. El corte de menos de 30 s (ADR 26 §6) vale solo mientras el canal de Redis no se corte: una revocación publicada durante un corte se pierde en esa réplica y la sesión se acepta de nuevo hasta que expire su JWT (ver «Límites conocidos»). Resuelve la advertencia «token revocado sigue válido» del paso 1a. **El binario sigue sin poder desplegarse** (token de servicio real y paso 2, ver README).
+
+**Cambios:**
+- `adapters/http/revocacion`: `RevocacionHTTP` implementa `RevocacionPort` (`listarRevocadas` paginado, `obtenerSesion`; 404 = no revocada) con el cliente generado, el mismo doer de token de servicio y el presupuesto `PresupuestoRevocacion`. Los errores no llevan URL ni cabeceras. Un cursor repetido corta el ciclo.
+- `internal/revocacion` (reemplaza el scaffold sin conectar): proyección de tombstones con la regla de frescura y fallback de ADR 26 §5 (`auth.RevocationChecker`), consumidor de la difusión y reconstructor por snapshot, con el patrón de `operacion`/`bff`. Diferencia: la precarga **reintenta cada 2 s** en lugar de quedarse not-ready hasta reiniciar.
+- `Deps.Broadcaster`, `Module.Revocacion()` y el worker `mensajeria-revocacion` en `Workers()`.
+- `cmd/mensajeria`: `busdriver.Abrir` sin `SinDifusion()` (con `aws` exige `REDIS_URL`), `Deps.Revocacion` con el adaptador, `auth.Middleware(verificador, mod.Revocacion())` y los workers del bus como en `core`: reemisor (`mensajeria-reemisor-broadcast`, tipo `sesion.revocada`, superficie amplia) y latido de 5 s. Si el bus no entrega Broadcaster, no arranca.
+- Atajo `doerConToken` sin cambios (`shortcut: token estático`).
+
+**Para infraestructura (Daniel):** cola nueva `mensajeria-reemisor-broadcast` con su DLQ, suscrita a `sesion.revocada` del tema amplio, y `REDIS_URL` en el desplegable. Es la contraparte de `reemisor-broadcast` de `core`; las dos conviven hasta el paso 2.
+
+**Pruebas:** unitarias de la proyección (local gana, umbral exacto de 15 s, fallback, fail-closed, vuelta a ruta local), del consumidor (solo `sesion.revocada` marca, todo sobre refresca), del reconstructor (not-ready con causa, reintento y convergencia), del adaptador (paginación, cursor repetido, 404, 500, sin fuga de URL ni credenciales, vencimiento) y de `montarProtegidas` con sesión revocada. Prueba de extremo a extremo con el binario real: dos réplicas, moto, Redis y Postgres 17 (ver el PR).
+
+**Límites conocidos:** ver la entrada siguiente y «Límites conocidos» del README: sin catch-up por cursor tras un corte de Redis, sin purga de tombstones, `listarAlcances` con la URL en el error de red (previo).
+
+**Archivos modificados:** `cmd/mensajeria/main.go`, `cmd/mensajeria/main_test.go`, `mensajeria.go`, `internal/revocacion/revocacion.go`, `internal/revocacion/revocacion_test.go`, `adapters/http/revocacion/revocacion.go`, `adapters/http/revocacion/revocacion_test.go`, `README.md`, `CHANGELOG.md`.
+
 ## 2026-12-21 13:41 — Atiende la revisión semántica del PR #85: emisor, token de servicio y pruebas del cmd (E0-T14 1a)
 
 **Resumen:** `cmd/mensajeria` valida `iss` como `core`, rechaza un `IDENTIDAD_SERVICE_TOKEN` de solo espacios y loguea al ocurrir el error de los workers. Las pruebas del cmd ejercen ahora lo que dicen cubrir.
