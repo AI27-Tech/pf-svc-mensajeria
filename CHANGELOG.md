@@ -1,5 +1,16 @@
 # CHANGELOG
 
+## 2026-12-21 18:20 — README al estado real de `pf-msg-d`
+
+**Resumen:** el README seguía describiendo un scaffolding (sin rutas, emergencia y catch-up de bandeja como stub, contrato `tracer.7`). Se alinea con el código. Solo documentación.
+
+**Cambios:**
+- Quita el texto de scaffolding y las brechas contra `tracer.7`; fija `tracer.46` y plataforma `v0.1.18`.
+- Agrega las rutas de conversación, bandeja y emergencia y la tabla de consumidores durables (`catalogos`, `habilitada`, `cerrada`, `solicitud`, `roles`, `alcance`).
+- Corrige las tablas del esquema (22 en 13 migraciones), la sección de pruebas y CI y la de pendientes. Quita «no desplegar hasta E0-T14 1b», ya hecho.
+
+**Archivos modificados:** `README.md`, `CHANGELOG.md`
+
 ## 2026-12-21 17:05 — Sube `pf-pkg-platform-go` a v0.1.18 y alinea los textos de readiness de la difusión Redis (E0-T14 1b)
 
 **Resumen:** con v0.1.18 el `Ready` de la difusión Redis ya no hace Ping: espera la primera suscripción y después un corte de Redis no pone `/ready` en 503. La degradación la cubre el fallback por frescura de 15 s (ADR 26 §5). Se corrigen los comentarios y la prueba que decían lo contrario. Sin cambio de comportamiento del servicio.

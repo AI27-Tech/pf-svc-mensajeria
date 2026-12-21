@@ -7,10 +7,10 @@ de sus mensajes, su auditoría, y la mampara de despacho a proveedores externos
 **propio deployable** `mensajeria` por aislamiento de falla frente a proveedores
 externos (ADR 17/29, DEC-050), no por volumen.
 
-Esto es **scaffolding** (prompt `.scratch/backend-services-scaffold/07-mensajeria.md`,
-DEC-050/DEC-089). La estructura, la migración, la superficie pública, las dos
-raíces y los dos caminos calientes que el prompt exige con lógica mínima existen;
-el resto de la lógica de dominio todavía no.
+Estado: conversación de viaje y de solicitud, reclamo, bandeja, emergencia y
+revocación de sesión implementadas. Contrato fijado en `pf-pkg-contracts`
+`v0.1.0-tracer.46` y plantilla `pf-pkg-platform-go` `v0.1.18` (ver `go.mod`).
+Pendientes de producto o plataforma al final de este documento.
 
 Idioma: prosa, comentarios y commits en español (México); identificadores en
 inglés salvo sustantivos de dominio (`naming-conventions.md`, DEC-024).
@@ -19,11 +19,50 @@ inglés salvo sustantivos de dominio (`naming-conventions.md`, DEC-024).
 
 - `New(Pools, Deps)` — recibe **dos pools del mismo rol `svc_mensajeria`**: `Chat`
   (ruta de conversación) y `Despacho` (mampara, presupuesto propio).
-- `Routes(mux)` — hoy no monta rutas (ver "Rutas").
-- `Workers()` — en V1 devuelve el **publicador de outbox** (relay) cuando hay bus.
+- `Routes(mux)` — monta los handlers de conversación, bandeja y emergencia (ver
+  "Rutas"). El `bff` antepone `auth.Middleware`; los claims llegan en el contexto.
+- `Workers()` — relay de outbox y los consumidores durables (ver "Consumidores"),
+  según lo que la raíz inyecte (`Publisher`, `Subscriber`, `Alcances`,
+  `Broadcaster`).
+- `Emergencias()` — superficie de emergencia que usan las rutas.
+- `Revocacion()` — el `RevocationChecker` que la raíz pasa a `auth.Middleware`.
 - **Sin `Consultas()`**: la única arista entrante (`bff → mensajeria`) es siempre
-  HTTP (00, 05, 09), no hay consumidor en proceso. Interpretación registrada para
-  que `00` la precise.
+  HTTP, no hay consumidor en proceso.
+
+## Rutas
+
+Bajo `/api/v1` (`adapters/http/{conversacion,bandejas,emergencias}`):
+
+- **Conversación:** `GET /viajes/{id}/conversacion`,
+  `GET /solicitudes/{id}/conversacion`, `GET /conversaciones/{id}`,
+  `GET|POST /conversaciones/{id}/mensajes`, `POST .../atendida`,
+  `POST .../recibos/entregado`, `POST .../recibos/leido`, `POST .../reclamos`,
+  `DELETE .../reclamos/{rid}`, `POST .../transferencias`,
+  `GET /auditoria/conversaciones/{id}`.
+- **Bandeja:** `GET /bandeja/trabajo`, `GET /bandeja/solicitudes`,
+  `GET /bandejas/{id}/trabajo`, `GET /bandeja/emergencias`.
+- **Emergencia:** `GET|POST /viajes/{id}/emergencias`,
+  `POST /viajes/{id}/emergencias/{eid}/{cierre|resolucion|notas}`,
+  `GET /emergencias/{eid}`, `GET /emergencias/{eid}/notas`,
+  `POST /emergencias/{eid}/{cierre|resolucion}`.
+
+Las firmas y los cuerpos salen de `mensajeria.yaml` en `pf-pkg-contracts`.
+
+## Consumidores durables
+
+Los registra `New` cuando la raíz inyecta `Deps.Subscriber`:
+
+| Consumidor | Eventos |
+|---|---|
+| `mensajeria-catalogos` | `catalogo.actualizado` (invalida la caché de clientes) |
+| `mensajeria-conversacion-habilitada` | `viaje.mensajeria_habilitada` |
+| `mensajeria-conversacion-cerrada` | `viaje.cerrado` |
+| `mensajeria-conversacion-solicitud` | `solicitud.creada`, `solicitud.estado_cambiado` (DEC-148) |
+| `mensajeria-roles` | `rol.asignado`, `rol.revocado`, `sujeto.desactivado`, `sujeto.reactivado` (rol vigente, para validar destinos de transferencia) |
+| `mensajeria-alcance` | `alcance.cambiado` |
+
+Con `Deps.Broadcaster` se suma el consumidor de la difusión de `sesion.revocada`
+(ver "Revocación de sesión"). No consume `viaje.condicion_*` (DEC-166).
 
 ## Alcance del monitoreo por cliente (DEC-149)
 
@@ -62,7 +101,7 @@ re-exportados por alias desde el paquete raíz:
 | `SecuenciaMensaje` | orden de mensaje, monotónico por conversación |
 | `VersionReclamo` | concurrencia optimista del reclamo |
 | `RevisionBandeja` | revisión de la colección de bandeja |
-| `RevisionEmergencia` | revisión del caso de emergencia (stub de `tracer.9`) |
+| `RevisionEmergencia` | revisión del caso de emergencia |
 
 El contrato genera `SecuenciaMensaje` y `VersionReclamo` como **alias de `int64`**
 (`type X = int64`). Esos alias son del wire. La contabilidad interna usa tipos
@@ -75,79 +114,56 @@ No hay secuencia global de `mensajeria`.
 ## Esquema y rol
 
 Esquema `mensajeria`, rol `svc_mensajeria` con `USAGE` solo sobre él (ningún otro
-GRANT). 15 tablas: `conversacion`, `bandeja`, `pool_membresia`,
-`ruta_conversacion`, `reclamo`, `mensaje`, `cursor_participante`,
-`estado_atendido`, `adjunto`, `plantilla`, `trabajo_notificacion`,
-`intento_entrega`, `auditoria_mensajeria`, **`outbox`** e `inbox_evento`. Cuatro
+GRANT). 22 tablas en 13 migraciones (`migrations/mensajeria/0001`–`0013`):
+`conversacion`, `bandeja`, `pool_membresia`, `ruta_conversacion`, `reclamo`,
+`mensaje`, `cursor_participante`, `estado_atendido`, `adjunto`, `plantilla`,
+`trabajo_notificacion`, `intento_entrega`, `auditoria_mensajeria`, `emergencia`,
+`reclamo_emergencia`, `nota_emergencia`, `dueno_cliente`, `actividad_ejecutivo`,
+`rol_sujeto`, `alcance_sujeto`, **`outbox`** e `inbox_evento`. Cuatro
 índices únicos parciales: una conversación activa por `(tenant_id, viaje_id, tipo)` (`viaje` o `solicitud`, que comparten `viaje_id`); un
 reclamo activo por conversación; una ruta activa por conversación; un mensaje por
 `(conversacion_id, actor_real, client_message_id)`. Privilegio mínimo en `0002`
 (sin DELETE; `mensaje`/auditoría/`intento_entrega` append-only).
 
-## Las dos pruebas del prompt (comportamiento, contra Postgres)
+## Pruebas
 
-- `internal/conversacion` — enviar escribe `mensaje` + su fila de `outbox` en la
-  **misma transacción**; reintento por `client_message_id` devuelve el original,
-  no crea un segundo mensaje ni evento.
-- `internal/reclamos` — dos reclamos concurrentes con la misma versión esperada
-  producen **un ganador y un conflicto de versión** para el perdedor.
+```bash
+go build ./... && go vet ./... && go test ./...
+```
 
-Ambas se saltan sin `MENSAJERIA_TEST_DB`; en este entorno se ejecutaron contra
-Postgres local y pasaron.
+Las pruebas de integración se saltan sin `MENSAJERIA_TEST_DB` (DSN de una base
+**efímera** con privilegios para crear roles y esquemas, `internal/dbtest`).
+`secuencias_arch_test.go` prueba por compilación que las cuatro contabilidades no
+se mezclan. El CI (`.github/workflows/ci.yml`, Go 1.27) corre build, vet, test y
+`arch-test` (`pf-pkg-platform-go/tools/arch-test`), que verifica las aristas
+salientes (`catalogos` e `identidad`). Los repos `AI27-Tech/*` son privados: en
+local, `GOPRIVATE=github.com/AI27-Tech/*`.
 
-## Lo que queda como STUB por depender de `tracer.9` (DEC-089)
+## Pendiente por producto o plataforma
 
-- **Emergencia (M9)** — `internal/emergencias/doc.go`: sin tablas, sin rutas, sin
-  eventos. La familia versionada de emergencia no está en `tracer.7`.
-  `RevisionEmergencia` ya existe como tipo no intercambiable.
-- **Catch-up de bandeja (M3)** — `internal/bandejas/doc.go`: sin rutas de
-  bootstrap/catch-up ni `409 stream_resync_required`.
+- **Proyección de membresía del pool** (`internal/pool`): sigue en stub; los
+  eventos de identidad ya existen en el contrato, pero el cableado de
+  `membresia.cambiada` espera definición de producto. Hoy solo se proyecta el rol
+  vigente (`mensajeria-roles`). `viaje.acceso_revocado` no tiene productor.
+- **Alcance de `adjuntos`** y política de visibilidad de recibos: bloqueados por
+  producto.
+- **Despacho externo:** la mampara vive en `internal/despacho` sin worker ni
+  destinatario cliente (DEC-023).
+- **Chat interno vertical (DEC-046 #3):** no se construye; sin enmienda formal.
+- **Contacto del cliente por lote:** `catalogos.yaml` no lo expone; el puerto solo
+  usa la lectura por lote de clientes (`listarClientes?ids=`).
+- **Almacenamiento de objetos real** (API S3): pendiente de ADR 32. El bus ya
+  abre según `BUS_DRIVER` (E0-T14 1a, DEC-182).
 
-Bloqueados por producto (no por `tracer.9`): `internal/pool`; alcance de
-`adjuntos` (MSG-REC §13); política de visibilidad de recibos (Addendum §8).
-El vínculo `Ejecutivo`↔`cliente` ya está definido (DEC-103, DEC-128) y vive en
-`internal/vinculo`. Despacho externo sin worker ni destinatario
-cliente (DEC-023).
-
-## Brechas y contradicciones encontradas (reportadas, no resueltas)
-
-1. **Tabla `outbox` vs `outbox_evento`.** El prompt lista la tabla de salida como
-   `outbox_evento`, pero `pf-pkg-platform-go/outbox` (`OutboxDDL` y el `Relay`)
-   leen una tabla llamada `outbox`. Para que el relay compartido funcione sin
-   forkearlo, la migración la nombra `outbox`. Discrepancia de nombre con el
-   prompt; la 15.ª tabla `inbox_evento` sí coincide.
-2. **M6 presente, no ausente.** La tabla del prompt da por ausentes
-   `sujeto.desactivado`/`rol.asignado`/`rol.revocado`; en `tracer.7` SÍ existen
-   (`eventosv1`). `membresia.cambiada` también está en la familia restringida. El
-   consumidor de identidad no se abre todavía por el pendiente de producto, no por
-   el contrato.
-3. **C-cat parcial.** `catalogos.yaml` de `tracer.7` SÍ expone la lectura por lote
-   de clientes (`listarClientes?ids=`), que es lo que usa el puerto. NO expone
-   "datos de contacto" por lote (no hay operación ni schema): la caché de contacto
-   queda bloqueada; el puerto no la inventa.
-4. **`INVENTARIO.md` vs `mensajeria.md` (g).** El inventario atribuye a
-   `mensajeria` consumir `viaje.estado_cambiado/.asignado/.reasignado/.condicion_*`,
-   que `(g)` no lista; y omite a `mensajeria` en `catalogo.actualizado`. No se crea
-   efecto para los primeros; ambas quedan para reconciliar el inventario.
-5. **Cliente TS `pf-web-frontend-client/.../conversaciones.ts`** tiene wire propio
-   sin contrato (`seq`/`enviado_en`/`idempotencyKey`). No es fuente; deberá
-   alinearse a `mensajeria.yaml`.
-6. **Chat interno vertical (DEC-046 #3)** sin enmienda formal: no se construye (ni
-   paquete, ni tabla, ni ruta, ni evento). Bloqueo de documentación.
-7. **`mensajeria.md` (l) desactualizado** (fila ADR 23) y **`09-composicion...`**
-   aún ubica `cmd/mensajeria` en `pf-backend`: prevalece DEC-050 #2 (vive aquí).
-
-## Pendiente de ADR 32 (on-premise)
-
-Almacenamiento de objetos real (API S3). El bus ya no está en espera:
-`cmd/mensajeria` abre el transporte según `BUS_DRIVER` (E0-T14 1a, DEC-182).
+La tabla de salida se llama `outbox` (no `outbox_evento`) porque
+`pf-pkg-platform-go/outbox` y su `Relay` leen esa tabla.
 
 ## Arranque
 
 - `cmd/api` — standalone (I5), sin `core` ni bus, sin Workers().
 - `cmd/mensajeria` — raíz de producción (DEC-050 #2): mismo cableado HTTP +
-  `Workers()` embebidos, bus real, alcances por HTTP y verificación de token.
-  **No desplegar hasta E0-T14 1b** (sin revocación de sesión).
+  `Workers()` embebidos, bus real, alcances por HTTP, verificación de token y
+  revocación de sesión. Ver "Antes de desplegar `cmd/mensajeria`".
 
 Variables: `DB_MENSAJERIA_CHAT_URL`, `DB_MENSAJERIA_DESPACHO_URL`,
 `CATALOGOS_BASE_URL`, `IDENTIDAD_BASE_URL`, `IDENTIDAD_SERVICE_TOKEN` (atajo
