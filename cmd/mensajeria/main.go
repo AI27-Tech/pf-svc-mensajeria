@@ -17,6 +17,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -48,6 +49,9 @@ const (
 	// envAudiencia es la audiencia técnica (`aud`) que todo token debe cumplir;
 	// mismo nombre que usan core y realtime.
 	envAudiencia = "JWT_AUDIENCE"
+	// envEmisor es el `iss` esperado de todo token; mismo nombre y semántica
+	// que core (JWT_ISSUER, obligatoria, sin valor por omisión).
+	envEmisor = "JWT_ISSUER"
 	// envDisponibleMinutos es N de DEC-128 en minutos; vacío o inválido, 30.
 	envDisponibleMinutos = "MENSAJERIA_DISPONIBLE_MINUTOS"
 )
@@ -62,11 +66,16 @@ func main() {
 func run() error {
 	ctx := context.Background()
 
-	requeridas := []string{envDBChat, envDBDespacho, envCatalogosBase, envIdentidadBase, envIdentidadToken, envAudiencia, config.EnvJWKSURL}
+	requeridas := []string{envDBChat, envDBDespacho, envCatalogosBase, envIdentidadBase, envIdentidadToken, envAudiencia, envEmisor, config.EnvJWKSURL}
 	requeridas = append(requeridas, variablesDelBus(os.Getenv)...)
 	cfg, err := config.Load(requeridas...)
 	if err != nil {
 		return err
+	}
+	// config.Load solo rechaza vacío: un token de solo espacios llegaría a identidad
+	// como «Bearer » y daría 401 tras el arranque. Se nombra la variable, nunca el valor.
+	if strings.TrimSpace(os.Getenv(envIdentidadToken)) == "" {
+		return fmt.Errorf("%s no puede estar vacía ni de solo espacios", envIdentidadToken)
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -121,9 +130,10 @@ func run() error {
 	}
 	defer cerrarBus()
 
-	// Verificación local de JWT contra el JWKS del IdP (ADR 26). Sin
-	// RevocationChecker hasta 1b.
+	// Verificación local de JWT contra el JWKS del IdP (ADR 26): firma,
+	// expiración, `aud` e `iss`. Sin RevocationChecker hasta 1b.
 	verificador := auth.NewVerifier(cfg.JWKSURL, os.Getenv(envAudiencia), 0)
+	autenticador := verificadorConEmisor{Authenticator: verificador, emisor: os.Getenv(envEmisor)}
 
 	mod, err := mensajeria.New(
 		mensajeria.Pools{Chat: poolChat, Despacho: poolDespacho},
@@ -134,7 +144,7 @@ func run() error {
 	}
 
 	srv := server.New(cfg.HTTPAddr, server.WithLogger(logger))
-	montarProtegidas(srv.Mux(), mod.Routes, verificador)
+	montarProtegidas(srv.Mux(), mod.Routes, autenticador)
 	srv.Registry().RegisterCheck("db_chat", poolChat.CheckFunc())
 	srv.Registry().RegisterCheck("db_despacho", poolDespacho.CheckFunc())
 
@@ -147,7 +157,15 @@ func run() error {
 	verificador.IniciarRefrescoProactivo(workersCtx)
 	workers := mod.Workers()
 	workersListos := make(chan error, 1)
-	go func() { workersListos <- worker.RunGroup(workersCtx, srv.Registry(), workers...) }()
+	go func() {
+		err := worker.RunGroup(workersCtx, srv.Registry(), workers...)
+		if err != nil {
+			// Se loguea al ocurrir: si un worker cae en caliente, el proceso sigue
+			// sirviendo y /ready es la única otra señal.
+			logger.Error("grupo de workers terminó con error", slog.Any("error", err))
+		}
+		workersListos <- err
+	}()
 	logger.Info("workers embebidos arrancados", slog.Int("n", len(workers)))
 
 	srv.MarkReady()
@@ -155,10 +173,7 @@ func run() error {
 
 	// Cierre ordenado: drenar los workers antes de que los defer cierren el bus y los pools.
 	cancelWorkers()
-	if err := <-workersListos; err != nil {
-		logger.Error("grupo de workers terminó con error", slog.Any("error", err))
-	}
-	return errServidor
+	return errors.Join(errServidor, <-workersListos)
 }
 
 // variablesDelBus son las variables que se exigen al arrancar para el bus: solo
@@ -187,6 +202,26 @@ func montarProtegidas(mux *http.ServeMux, rutas func(*http.ServeMux), a auth.Aut
 	api := http.NewServeMux()
 	rutas(api)
 	mux.Handle("/api/", auth.Middleware(a, nil)(api))
+}
+
+// verificadorConEmisor rechaza el token cuyo `iss` no es el emisor esperado.
+// Copia de pf-svc-core/cmd/core/auth_prod.go (mensajeria no puede importar core).
+// shortcut: auth.Verifier de platform-go v0.1.17 no valida `iss`; mover esta
+// guarda a platform-go cuando su verificador la ofrezca.
+type verificadorConEmisor struct {
+	auth.Authenticator
+	emisor string
+}
+
+func (v verificadorConEmisor) VerifyToken(ctx context.Context, token string) (*auth.Claims, error) {
+	c, err := v.Authenticator.VerifyToken(ctx, token)
+	if err != nil {
+		return nil, err
+	}
+	if iss, _ := c.Raw["iss"].(string); iss != v.emisor {
+		return nil, errors.New("auth: emisor del token inesperado")
+	}
+	return c, nil
 }
 
 // doerConToken agrega el token de servicio a cada petición hacia identidad.

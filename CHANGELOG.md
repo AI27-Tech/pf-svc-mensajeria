@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## 2026-12-21 13:41 — Atiende la revisión semántica del PR #85: emisor, token de servicio y pruebas del cmd (E0-T14 1a)
+
+**Resumen:** `cmd/mensajeria` valida `iss` como `core`, rechaza un `IDENTIDAD_SERVICE_TOKEN` de solo espacios y loguea al ocurrir el error de los workers. Las pruebas del cmd ejercen ahora lo que dicen cubrir.
+
+**Cambios:**
+- `JWT_ISSUER` es obligatoria (misma semántica que `core`: falta, no arranca y se nombra la variable). `verificadorConEmisor` rechaza el token cuyo `iss` no coincide.
+- `run()` falla al arrancar, nombrando `IDENTIDAD_SERVICE_TOKEN` (nunca su valor), si es vacío o de solo espacios.
+- `IDENTIDAD_SERVICE_TOKEN` debe ser un JWT válido para el JWKS de identidad (firma, `aud`, `iss`, vigencia y el claim de audiencia o rol que acepte `GET /api/v1/alcances`), no un valor opaco. Documentado en el README.
+- El error de `worker.RunGroup` se loguea en la goroutine al ocurrir y también se devuelve de `run()` al apagar (junto con el del servidor).
+- Limitación documentada: un JWKS inalcanzable no frena el arranque ni `/ready` (sin check barato en `platform-go` v0.1.17).
+- Claves de orden revisadas: `conversacion_id` y `emergencia_id` son `UUID` en las migraciones (`0001_init.sql`, `0004_emergencia.sql`). Todo `AgregadoID` publicado sale de ellos, en texto canónico de 36 caracteres ASCII (el borde HTTP los pasa por `uuid.UUID.String()`), dentro del rango de SNS FIFO (0x21 a 0x7e, 1 a 128).
+
+**Hallazgo abierto:** `mensajeria` publica `emergencia.liberada` y el registro del contrato (`api-client-go` tracer.46, y tampoco `pf-contracts-d`) no lo trae. Con el bus real el productor lo descarta con log. Requiere una ola en `pf-pkg-contracts`; hasta entonces `sinContratoConocido` lo declara en la prueba.
+
+**Pruebas:** `TestRegistroDelContrato` (versión equivocada), `TestRegistroCubreLoQueMensajeriaPublicaYConsume` (filtros reales de `Subscribe` y tipos de `outbox.Event`), `TestListarAlcancesNoFiltraTokenNiURL` (500, sin conexión, URL con credenciales), `TestDoerConTokenEnviaCabeceraReal`, `TestMontarProtegidas` con `server.New(...).Mux()` (`/health` y `/ready` fuera del middleware), `TestRunExigeTokenDeServicioNoVacioYEmisor`, `TestVerificadorConEmisor`.
+
+**Archivos modificados:** `cmd/mensajeria/main.go`, `cmd/mensajeria/main_test.go`, `README.md`, `CHANGELOG.md`.
+
 ## 2026-12-21 13:40 — `cmd/mensajeria` con bus real, alcances por HTTP y verificación de token (E0-T14 paso 1a, DEC-182)
 
 **Resumen:** `cmd/mensajeria` deja el bus en memoria y el registro permisivo. Abre el bus según `BUS_DRIVER` (`bus/driver`, `SinDifusion`) con el registro del contrato, conecta `listarAlcances` de identidad a `Deps.Alcances` y monta el middleware de autenticación con JWKS sobre las rutas `/api/`. **Este binario no debe desplegarse hasta el paso 1b:** no aplica la revocación de sesión (el middleware va sin `RevocationChecker`).
