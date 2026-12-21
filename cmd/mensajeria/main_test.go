@@ -333,3 +333,40 @@ func TestWorkersDelBusReemisorPropioYLatido(t *testing.T) {
 		t.Errorf("el segundo worker debe ser el latido, es %q", ws[1].Name())
 	}
 }
+
+// Sin Broadcaster el módulo no entrega checker y la raíz no arranca (no falla abierto).
+func TestRevocacionDelModuloExigeBroadcaster(t *testing.T) {
+	m, err := mensajeria.New(mensajeria.Pools{}, mensajeria.Deps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := revocacionDelModulo(m); err == nil || c != nil || !strings.Contains(err.Error(), "Broadcaster") {
+		t.Fatalf("sin Broadcaster debe fallar: c=%v err=%v", c, err)
+	}
+	b := memory.Nuevo(registroDelContrato(), memory.Opciones{})
+	m, err = mensajeria.New(mensajeria.Pools{}, mensajeria.Deps{Broadcaster: b, Revocacion: revocacionVacia{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err := revocacionDelModulo(m); err != nil || c == nil {
+		t.Fatalf("con Broadcaster y Revocacion debe entregar el checker: %v", err)
+	}
+}
+
+type revocacionVacia struct{}
+
+func (revocacionVacia) ListarRevocadas(context.Context) ([]string, error)   { return nil, nil }
+func (revocacionVacia) ObtenerSesion(context.Context, string) (bool, error) { return false, nil }
+
+// Con aws la difusión es por Redis: sin REDIS_URL el bus no abre, lo dice por
+// nombre y no filtra ningún valor de las demás variables.
+func TestBusAwsSinRedisURLFalla(t *testing.T) {
+	env := map[string]string{
+		"BUS_DRIVER": "aws", "BUS_AWS_TEMA_AMPLIA": "arn:aws:sns:x:1:amplia.fifo",
+		"BUS_AWS_TEMA_RESTRINGIDA": "arn:aws:sns:x:1:restringida.fifo", "BUS_AWS_COLAS": `{"c":{"url":"SECRETO-URL","dlq_url":"d"}}`,
+	}
+	_, _, err := busdriver.Abrir(context.Background(), registroDelContrato(), func(k string) string { return env[k] })
+	if err == nil || !strings.Contains(err.Error(), "REDIS_URL") || strings.Contains(err.Error(), "SECRETO-URL") {
+		t.Fatalf("debe nombrar REDIS_URL sin filtrar valores: %v", err)
+	}
+}

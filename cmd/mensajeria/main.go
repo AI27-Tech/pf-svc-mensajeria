@@ -87,6 +87,7 @@ func run() error {
 	}
 
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	slog.SetDefault(logger) // los workers de los módulos (p. ej. el reintento de revocación) loguean por el default
 	logger.Info("arrancando mensajeria (raíz de producción)", slog.String("service", cfg.ServiceName))
 
 	shutdownOtel, err := observability.Init(ctx, observability.Config{
@@ -155,10 +156,9 @@ func run() error {
 		return err
 	}
 
-	chequeo := mod.Revocacion()
-	if chequeo == nil {
-		// Sin él un token revocado seguiría válido: no se arranca.
-		return errors.New("el bus no entregó Broadcaster: no se puede aplicar la revocación de sesiones")
+	chequeo, err := revocacionDelModulo(mod)
+	if err != nil {
+		return err
 	}
 	srv := server.New(cfg.HTTPAddr, server.WithLogger(logger))
 	montarProtegidas(srv.Mux(), mod.Routes, autenticador, chequeo)
@@ -229,6 +229,16 @@ func registroDelContrato() bus.Registry {
 		registrados = append(registrados, bus.TipoRegistrado{Tipo: t.Tipo, Version: int(t.Version)})
 	}
 	return bus.NuevoRegistry(registrados)
+}
+
+// revocacionDelModulo exige el RevocationChecker del módulo: sin él un token
+// revocado seguiría válido, así que no se arranca.
+func revocacionDelModulo(mod *mensajeria.Module) (auth.RevocationChecker, error) {
+	chequeo := mod.Revocacion()
+	if chequeo == nil {
+		return nil, errors.New("el bus no entregó Broadcaster: no se puede aplicar la revocación de sesiones")
+	}
+	return chequeo, nil
 }
 
 // montarProtegidas monta las rutas del módulo (todas bajo /api/) detrás del

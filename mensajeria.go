@@ -31,6 +31,7 @@ package mensajeria
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -78,12 +79,13 @@ type Deps struct {
 	// resolver.
 	Catalogos CatalogosLector
 	// Revocacion es la arista restringida a identidad (DEC-051). Opcional en el
-	// esqueleto.
+	// esqueleto, pero New la exige si hay Broadcaster.
 	Revocacion RevocacionPort
 	// Broadcaster es la difusión de sesion.revocada a todas las réplicas (ADR 26
-	// §3). Con él, el módulo construye la proyección de tombstones, su consumidor
-	// y, con Revocacion, la precarga por snapshot y el fallback a identidad.
-	// Revocacion() la expone al middleware de la raíz. Nil: sin revocación.
+	// §3). Con él, el módulo construye la proyección de tombstones, su consumidor,
+	// la precarga por snapshot y el fallback a identidad; por eso exige
+	// Revocacion (New devuelve error si falta). Revocacion() la expone al
+	// middleware de la raíz. Nil: sin revocación.
 	Broadcaster bus.Broadcaster
 	// Alcances es listarAlcances de identidad (DEC-149 #20): reconstruye al
 	// arrancar la proyección de alcance.cambiado. Solo se usa con Subscriber.
@@ -274,23 +276,22 @@ func New(p Pools, d Deps) (*Module, error) {
 		m.consumidorAlcance = wAlc
 	}
 
-	// Proyección de tombstones y su consumidor de la difusión (ADR 26 §3). Con
-	// Revocacion, agrega el fallback a identidad (§5) y la precarga por
-	// snapshot, not-ready hasta converger (§4).
+	// Proyección de tombstones y su consumidor de la difusión (ADR 26 §3), con
+	// el fallback a identidad (§5) y la precarga por snapshot, not-ready hasta
+	// converger (§4).
 	if d.Broadcaster != nil {
-		var consulta revocacion.Consulta
-		if d.Revocacion != nil {
-			consulta = d.Revocacion
+		// Sin Revocacion no hay fallback ni snapshot: con el canal obsoleto la
+		// proyección aceptaría tokens revocados (falla abierto). No se permite.
+		if d.Revocacion == nil {
+			return nil, errors.New("mensajeria: Deps.Broadcaster exige Deps.Revocacion (sin él, la revocación falla abierto con el canal obsoleto)")
 		}
+		consulta := revocacion.Consulta(d.Revocacion)
 		m.revocacion = revocacion.NuevaProyeccion(time.Now, consulta)
 		cons, err := revocacion.NuevoConsumidor(d.Broadcaster, m.revocacion)
 		if err != nil {
 			return nil, err
 		}
-		if consulta != nil {
-			cons = revocacion.NuevoReconstructor(cons, consulta, m.revocacion)
-		}
-		m.consumidorRevocacion = cons
+		m.consumidorRevocacion = revocacion.NuevoReconstructor(cons, consulta, m.revocacion)
 	}
 
 	return m, nil
@@ -335,8 +336,7 @@ func (m *Module) Routes(mux *http.ServeMux) {
 //     reconstrucción con listarAlcances si hay Deps.Alcances: su Ready es
 //     not-ready hasta converger (worker alcance.NombreWorker);
 //   - con Deps.Broadcaster, el consumidor de la difusión de sesion.revocada
-//     (worker revocacion.NombreWorker), envuelto por la precarga del snapshot si
-//     hay Deps.Revocacion. El reemisor y el latido los arranca la raíz.
+//     (worker revocacion.NombreWorker), envuelto por la precarga del snapshot. El reemisor y el latido los arranca la raíz.
 //
 // Pendiente de cableado: los eventos de identidad para la proyección de
 // membresía, y viaje.acceso_revocado (su productor no existe en
