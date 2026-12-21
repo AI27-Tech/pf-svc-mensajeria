@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 2026-12-21 14:37 — Revocación de sesión en `cmd/mensajeria`: adaptador HTTP, consumidor con difusión por Redis y `RevocationChecker` (E0-T14 1b, DEC-182, ADR 26)
+
+**Resumen:** `cmd/mensajeria` rechaza un token cuya sesión se revocó (401 «sesión revocada») en menos de 30 s en todas las réplicas, se declara not-ready hasta converger el snapshot y cae a identidad tras 15 s sin señal del canal. Resuelve la advertencia «token revocado sigue válido» del paso 1a. **El binario sigue sin poder desplegarse** (token de servicio real y paso 2, ver README).
+
+**Cambios:**
+- `adapters/http/revocacion`: `RevocacionHTTP` implementa `RevocacionPort` (`listarRevocadas` paginado, `obtenerSesion`; 404 = no revocada) con el cliente generado, el mismo doer de token de servicio y el presupuesto `PresupuestoRevocacion`. Los errores no llevan URL ni cabeceras. Un cursor repetido corta el ciclo.
+- `internal/revocacion` (reemplaza el scaffold sin conectar): proyección de tombstones con la regla de frescura y fallback de ADR 26 §5 (`auth.RevocationChecker`), consumidor de la difusión y reconstructor por snapshot, con el patrón de `operacion`/`bff`. Diferencia: la precarga **reintenta cada 2 s** en lugar de quedarse not-ready hasta reiniciar.
+- `Deps.Broadcaster`, `Module.Revocacion()` y el worker `mensajeria-revocacion` en `Workers()`.
+- `cmd/mensajeria`: `busdriver.Abrir` sin `SinDifusion()` (con `aws` exige `REDIS_URL`), `Deps.Revocacion` con el adaptador, `auth.Middleware(verificador, mod.Revocacion())` y los workers del bus como en `core`: reemisor (`mensajeria-reemisor-broadcast`, tipo `sesion.revocada`, superficie amplia) y latido de 5 s. Si el bus no entrega Broadcaster, no arranca.
+- Atajo `doerConToken` sin cambios (`shortcut: token estático`).
+
+**Para infraestructura (Daniel):** cola nueva `mensajeria-reemisor-broadcast` con su DLQ, suscrita a `sesion.revocada` del tema amplio, y `REDIS_URL` en el desplegable. Es la contraparte de `reemisor-broadcast` de `core`; las dos conviven hasta el paso 2.
+
+**Pruebas:** unitarias de la proyección (local gana, umbral exacto de 15 s, fallback, fail-closed, vuelta a ruta local), del consumidor (solo `sesion.revocada` marca, todo sobre refresca), del reconstructor (not-ready con causa, reintento y convergencia), del adaptador (paginación, cursor repetido, 404, 500, sin fuga de URL ni credenciales, vencimiento) y de `montarProtegidas` con sesión revocada. Prueba de extremo a extremo con el binario real: dos réplicas, moto, Redis y Postgres 17 (ver el PR).
+
+**Límites conocidos:** sin catch-up por cursor tras el snapshot y sin purga de tombstones por `expira_en` (igual que `operacion` y `bff`). `listarAlcances` sigue envolviendo el error de red con la URL (previo, fuera de alcance).
+
+**Archivos modificados:** `cmd/mensajeria/main.go`, `cmd/mensajeria/main_test.go`, `mensajeria.go`, `internal/revocacion/revocacion.go`, `internal/revocacion/revocacion_test.go`, `adapters/http/revocacion/revocacion.go`, `adapters/http/revocacion/revocacion_test.go`, `README.md`, `CHANGELOG.md`.
+
 ## 2026-12-21 13:41 — Atiende la revisión semántica del PR #85: emisor, token de servicio y pruebas del cmd (E0-T14 1a)
 
 **Resumen:** `cmd/mensajeria` valida `iss` como `core`, rechaza un `IDENTIDAD_SERVICE_TOKEN` de solo espacios y loguea al ocurrir el error de los workers. Las pruebas del cmd ejercen ahora lo que dicen cubrir.
