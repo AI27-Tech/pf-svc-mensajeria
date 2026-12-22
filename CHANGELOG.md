@@ -1,5 +1,23 @@
 # CHANGELOG
 
+## 2026-12-22 16:00 — Sube `pf-pkg-platform-go` a `v0.1.19`: HTTPS opcional con `HTTPS_ENABLED=true` (DEC-186)
+
+**Resumen:** plataforma `v0.1.19` (tag sobre `38a1626` de `pf-platform-m`) hace que `server` sirva HTTPS cuando `HTTPS_ENABLED=true`, con certificado autofirmado en memoria y TLS 1.2 como mínimo. Sin la variable todo sigue en HTTP, así que este bump no cambia nada hasta que infraestructura la active. Sin cambios de código.
+
+**Cambios:**
+- `go.mod`, `go.sum`: plataforma `v0.1.18` a `v0.1.19`. `go mod tidy` no movió ningún otro módulo.
+- Sin renombres de constantes de enum: `go build ./...` limpio justo tras `go get`.
+
+**Para infraestructura (DEC-186):**
+- Con `HTTPS_ENABLED=true` el servicio sirve HTTPS autofirmado; el ALB termina TLS con su certificado y vuelve a cifrar hacia la tarea.
+- Las llamadas entre servicios van por el listener interno `:9443` del ALB, no por Service Connect. Por eso las variables `*_BASE_URL` deben ser `https://` al nombre del listener (las configura infraestructura).
+- El health check debe ir por HTTPS sin validar el certificado: `curl -fsk https://…/ready`.
+
+**Archivos modificados:**
+- `go.mod`
+- `go.sum`
+- `CHANGELOG.md`
+
 ## 2026-12-21 17:05 — Sube `pf-pkg-platform-go` a v0.1.18 y alinea los textos de readiness de la difusión Redis (E0-T14 1b)
 
 **Resumen:** con v0.1.18 el `Ready` de la difusión Redis ya no hace Ping: espera la primera suscripción y después un corte de Redis no pone `/ready` en 503. La degradación la cubre el fallback por frescura de 15 s (ADR 26 §5). Se corrigen los comentarios y la prueba que decían lo contrario. Sin cambio de comportamiento del servicio.
