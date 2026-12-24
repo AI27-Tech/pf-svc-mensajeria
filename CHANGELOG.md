@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 2026-12-23 11:00 — README al estado real de `pf-msg-d`
+
+**Resumen:** el README seguía describiendo un scaffolding (sin rutas, emergencia y catch-up de bandeja como stub, contrato `tracer.7`) y que `core` componía `mensajeria`. Se alinea con el código de `-d`. Solo documentación.
+
+**Cambios:**
+- Quita el texto de scaffolding y las brechas contra `tracer.7`; fija `tracer.46` y plataforma `v0.1.19`.
+- Agrega las rutas de conversación, bandeja y emergencia y la tabla de consumidores durables (`catalogos`, `habilitada`, `cerrada`, `solicitud`, `roles`, `alcance`).
+- Corrige las tablas del esquema (22 en 13 migraciones), la sección de pruebas y CI y la de pendientes.
+- `mensajeria` es desplegable propio: `core` ya no la compone (E0-T14 paso 2, DEC-182). Se quita «no desplegar hasta E0-T14 1b / paso 2» de «Antes de desplegar».
+- Documenta `cmd/migrate` (`DB_ADMIN_URL`), `MENSAJERIA_DISPONIBLE_MINUTOS` y el HTTPS opcional con `HTTPS_ENABLED=true` (plataforma `v0.1.19`, DEC-186), con las llamadas entre servicios por el listener interno `:9443` del ALB y `*_BASE_URL` en `https://`.
+
+**Archivos modificados:** `README.md`, `CHANGELOG.md`
+
 ## 2026-12-22 16:00 — Sube `pf-pkg-platform-go` a `v0.1.19`: HTTPS opcional con `HTTPS_ENABLED=true` (DEC-186)
 
 **Resumen:** plataforma `v0.1.19` (tag sobre `38a1626` de `pf-platform-m`) hace que `server` sirva HTTPS cuando `HTTPS_ENABLED=true`, con certificado autofirmado en memoria y TLS 1.2 como mínimo. Sin la variable todo sigue en HTTP, así que este bump no cambia nada hasta que infraestructura la active. Sin cambios de código.
