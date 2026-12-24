@@ -9,7 +9,7 @@ externos (ADR 17/29, DEC-050), no por volumen.
 
 Estado: conversación de viaje y de solicitud, reclamo, bandeja, emergencia y
 revocación de sesión implementadas. Contrato fijado en `pf-pkg-contracts`
-`v0.1.0-tracer.46` y plantilla `pf-pkg-platform-go` `v0.1.18` (ver `go.mod`).
+`v0.1.0-tracer.46` y plantilla `pf-pkg-platform-go` `v0.1.19` (ver `go.mod`).
 Pendientes de producto o plataforma al final de este documento.
 
 Idioma: prosa, comentarios y commits en español (México); identificadores en
@@ -163,16 +163,21 @@ La tabla de salida se llama `outbox` (no `outbox_evento`) porque
 - `cmd/api` — standalone (I5), sin `core` ni bus, sin Workers().
 - `cmd/mensajeria` — raíz de producción (DEC-050 #2): mismo cableado HTTP +
   `Workers()` embebidos, bus real, alcances por HTTP, verificación de token y
-  revocación de sesión. Ver "Antes de desplegar `cmd/mensajeria`".
+  revocación de sesión. Es desplegable propio: `core` ya no compone `mensajeria`
+  y el `bff` la llama por HTTP (E0-T14, DEC-182). Ver "Antes de desplegar
+  `cmd/mensajeria`".
+- `cmd/migrate` — migraciones; lee `DB_ADMIN_URL` (credencial administrativa del
+  bootstrap).
 
 Variables: `DB_MENSAJERIA_CHAT_URL`, `DB_MENSAJERIA_DESPACHO_URL`,
 `CATALOGOS_BASE_URL`, `IDENTIDAD_BASE_URL`, `IDENTIDAD_SERVICE_TOKEN` (atajo
 temporal hasta las credenciales de Cognito; ver abajo), `JWKS_URL`, `JWT_AUDIENCE`,
 `JWT_ISSUER`,
-`HTTP_ADDR`, `SERVICE_NAME`, y las del bus (`BUS_DRIVER` y las de
+`HTTP_ADDR`, `SERVICE_NAME`, `HTTPS_ENABLED` (opcional, ver abajo), y las del bus (`BUS_DRIVER` y las de
 `pf-pkg-platform-go/bus/driver`: `NATS_URL`, o `BUS_AWS_TEMA_AMPLIA`,
 `BUS_AWS_TEMA_RESTRINGIDA`, `BUS_AWS_COLAS` y `REDIS_URL`, la difusión de
 revocaciones a las réplicas).
+`MENSAJERIA_DISPONIBLE_MINUTOS` es opcional (ver el final de este documento).
 `JWT_ISSUER` es obligatoria, igual que en `core`: un token con otro `iss` se
 rechaza (el verificador de plataforma no lo valida; la guarda vive en
 `verificadorConEmisor`).
@@ -185,6 +190,15 @@ audiencia o rol que acepte `GET /api/v1/alcances`. Con un token vencido o mal
 emitido identidad responde 401 y `mensajeria-alcance` queda not-ready (no hay
 renovación: al vencer hay que redesplegar con otro). El arranque falla si la
 variable está vacía o es solo espacios.
+
+**HTTPS opcional (plataforma v0.1.19, DEC-186).** Con `HTTPS_ENABLED=true` el
+servicio sirve HTTPS con un certificado autofirmado en memoria y TLS 1.2 como
+mínimo; sin la variable (o con `false`) sirve HTTP como antes. El ALB termina TLS
+con su certificado y vuelve a cifrar hacia la tarea, así que su health check va
+por HTTPS sin validar el certificado (`curl -fsk https://…/ready`). Las llamadas
+entre servicios van por el listener interno `:9443` del ALB, por lo que
+`CATALOGOS_BASE_URL` e `IDENTIDAD_BASE_URL` deben ser `https://` al nombre de ese
+listener (los configura infraestructura; el código solo toma la URL que recibe).
 
 **Limitación conocida (JWKS):** `JWKS_URL` inalcanzable no frena el arranque ni
 `/ready`. El verificador no hace fetch inicial y su fetch de claves es privado,
@@ -206,8 +220,9 @@ identidad. Un corte de Redis pierde las revocaciones publicadas durante el corte
    `mensajeria-reemisor-broadcast`, tipo `sesion.revocada`, superficie amplia)
    convierte el evento en difusión por Redis. Con N réplicas compiten por la
    misma cola: una reemite y la difusión llega a todas. El nombre **difiere** del
-   de `core` (`reemisor-broadcast`) porque `core` aún compone mensajeria y una
-   cola no puede leerse desde dos desplegables. Un latido cada 5 s mantiene la
+   que tuvo en `core` (`reemisor-broadcast`), de cuando `core` componía
+   mensajeria; ya no la compone, pero una cola no puede leerse desde dos
+   desplegables y el nombre se conserva. Un latido cada 5 s mantiene la
    señal de frescura.
 2. **Proyección por réplica** (`internal/revocacion`): tombstones en memoria
    alimentados por la difusión. `auth.Middleware` la consulta y responde 401
@@ -281,15 +296,14 @@ del binario real contra moto, Redis y Postgres. Ver su README.
 
 ## Antes de desplegar `cmd/mensajeria`
 
-Ya no falta: bus real, alcances, verificación de token (firma, `aud`, `iss`) y
-revocación de sesión (con las condiciones y límites de arriba). Sigue faltando:
+Ya no falta: bus real, alcances, verificación de token (firma, `aud`, `iss`),
+revocación de sesión (con las condiciones y límites de arriba) y el paso 2 de
+E0-T14 (`core` ya no compone `mensajeria`; el `bff` la llama por HTTP con
+`MENSAJERIA_BASE_URL`). Sigue faltando:
 
 - **Token de servicio real.** `IDENTIDAD_SERVICE_TOKEN` es estático y vence;
   `listarAlcances`, `listarRevocadas` y `obtenerSesion` lo exigen. Reemplazar por
   client credentials de Cognito (E0-T11 y E4).
-- **Paso 2 de E0-T14:** `core` deja de componer mensajeria (módulo, workers y
-  pool `svc_mensajeria`). Mientras `core` la componga, dos relays de outbox y dos
-  juegos de consumidores leerían las mismas colas.
 - **Infraestructura del bus** (Daniel): la cola `mensajeria-reemisor-broadcast`
   con su DLQ, suscrita a `sesion.revocada` en el tema amplio, **y su entrada en
   `BUS_AWS_COLAS`** (con `aws`, sin esa clave el arranque falla con «sin cola o
