@@ -318,8 +318,7 @@ func TestVerificadorConEmisor(t *testing.T) {
 }
 
 // El reemisor de mensajeria no puede compartir cola con el de core
-// ("reemisor-broadcast"): mientras core componga mensajeria, una cola no se lee
-// desde dos desplegables.
+// ("reemisor-broadcast"): una cola durable no se lee desde dos desplegables.
 func TestWorkersDelBusReemisorPropioYLatido(t *testing.T) {
 	if nombreReemisor == "reemisor-broadcast" {
 		t.Fatal("el consumidor del reemisor debe diferir del de core")

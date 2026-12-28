@@ -14,7 +14,8 @@
 // con su proyección de tombstones, snapshot al arrancar y fallback a identidad.
 //
 // NO DESPLEGAR todavía: falta el token de servicio real (hoy es estático, atajo
-// declarado) y el paso 2, donde core deja de componer mensajeria. Ver
+// declarado; E0-T11 y E4). El paso 2 de E0-T14, donde core deja de componer
+// mensajeria, ya está hecho: core la llama por HTTP (MENSAJERIA_BASE_URL). Ver
 // docs/historias-tecnicas/v1/E0-fundamentos-plataforma.md y el README.
 package main
 
@@ -57,8 +58,8 @@ const (
 	// que core (JWT_ISSUER, obligatoria, sin valor por omisión).
 	envEmisor = "JWT_ISSUER"
 	// nombreReemisor es el consumidor durable del reemisor de sesion.revocada. DEBE
-	// diferir del de core ("reemisor-broadcast"): mientras core componga mensajeria,
-	// una cola no puede leerse desde dos desplegables.
+	// diferir del de core ("reemisor-broadcast"): una cola durable no puede leerse
+	// desde dos desplegables.
 	nombreReemisor = "mensajeria-reemisor-broadcast"
 	// envDisponibleMinutos es N de DEC-128 en minutos; vacío o inválido, 30.
 	envDisponibleMinutos = "MENSAJERIA_DISPONIBLE_MINUTOS"

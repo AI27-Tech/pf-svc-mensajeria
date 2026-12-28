@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## 2026-12-23 15:30 — Comentarios de `cmd/mensajeria` al día: `core` ya no compone `mensajeria`
+
+**Para quién:** quien despliega `mensajeria` y quien lee `cmd/mensajeria`.
+
+**Resumen:** tres comentarios decían que `core` todavía compone `mensajeria` (E0-T14 paso 2, ya hecho en `core` #136). El aviso «NO DESPLEGAR todavía» ahora nombra solo lo que sigue pendiente: el token de servicio real (hoy estático, atajo declarado; E0-T11 y E4). La regla de que el reemisor tenga nombre propio sigue igual, con su razón de fondo: una cola durable no se lee desde dos desplegables.
+
+**Cambios:**
+- `cmd/mensajeria/main.go`: comentario de cabecera y el de `nombreReemisor`.
+- `cmd/mensajeria/main_test.go`: comentario de `TestWorkersDelBusReemisorPropioYLatido`.
+- Solo comentarios; sin cambios de código.
+
+**Archivos modificados:** `cmd/mensajeria/main.go`, `cmd/mensajeria/main_test.go`, `CHANGELOG.md`
+
 ## 2026-12-23 11:00 — README al estado real de `pf-msg-d`
 
 **Resumen:** el README seguía describiendo un scaffolding (sin rutas, emergencia y catch-up de bandeja como stub, contrato `tracer.7`) y que `core` componía `mensajeria`. Se alinea con el código de `-d`. Solo documentación.
