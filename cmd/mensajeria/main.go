@@ -146,8 +146,7 @@ func run() error {
 
 	// Verificación local de JWT contra el JWKS del IdP (ADR 26): firma,
 	// expiración, `aud` e `iss`; la revocación la aplica el RevocationChecker del módulo.
-	verificador := auth.NewVerifier(cfg.JWKSURL, os.Getenv(envAudiencia), 0)
-	autenticador := verificadorConEmisor{Authenticator: verificador, emisor: os.Getenv(envEmisor)}
+	verificador := nuevoVerificador(cfg.JWKSURL)
 
 	mod, err := mensajeria.New(
 		mensajeria.Pools{Chat: poolChat, Despacho: poolDespacho},
@@ -162,7 +161,7 @@ func run() error {
 		return err
 	}
 	srv := server.New(cfg.HTTPAddr, server.WithLogger(logger))
-	montarProtegidas(srv.Mux(), mod.Routes, autenticador, chequeo)
+	montarProtegidas(srv.Mux(), mod.Routes, verificador, chequeo)
 	srv.Registry().RegisterCheck("db_chat", poolChat.CheckFunc())
 	srv.Registry().RegisterCheck("db_despacho", poolDespacho.CheckFunc())
 
@@ -250,24 +249,12 @@ func montarProtegidas(mux *http.ServeMux, rutas func(*http.ServeMux), a auth.Aut
 	mux.Handle("/api/", auth.Middleware(a, rev)(api))
 }
 
-// verificadorConEmisor rechaza el token cuyo `iss` no es el emisor esperado.
-// Copia de pf-svc-core/cmd/core/auth_prod.go (mensajeria no puede importar core).
-// shortcut: auth.Verifier de platform-go v0.1.17 no valida `iss`; mover esta
-// guarda a platform-go cuando su verificador la ofrezca.
-type verificadorConEmisor struct {
-	auth.Authenticator
-	emisor string
-}
-
-func (v verificadorConEmisor) VerifyToken(ctx context.Context, token string) (*auth.Claims, error) {
-	c, err := v.Authenticator.VerifyToken(ctx, token)
-	if err != nil {
-		return nil, err
-	}
-	if iss, _ := c.Raw["iss"].(string); iss != v.emisor {
-		return nil, errors.New("auth: emisor del token inesperado")
-	}
-	return c, nil
+// nuevoVerificador arma el verificador de JWT: firma, expiración, `aud`
+// (JWT_AUDIENCE) e `iss` (JWT_ISSUER). platform-go rechaza además todo token con
+// `token_use` distinto de `access`, como el ID token de Cognito (DEC-188 #2). No
+// se exige `token_use` presente: Keycloak en local no lo emite.
+func nuevoVerificador(jwksURL string) *auth.Verifier {
+	return auth.NewVerifier(jwksURL, os.Getenv(envAudiencia), 0, auth.ConEmisor(os.Getenv(envEmisor)))
 }
 
 // doerConToken agrega el token de servicio a cada petición hacia identidad.
