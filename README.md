@@ -9,7 +9,7 @@ externos (ADR 17/29, DEC-050), no por volumen.
 
 Estado: conversación de viaje y de solicitud, reclamo, bandeja, emergencia y
 revocación de sesión implementadas. Contrato fijado en `pf-pkg-contracts`
-`v0.1.0-tracer.46` y plantilla `pf-pkg-platform-go` `v0.1.19` (ver `go.mod`).
+`v0.1.0-tracer.46` y plantilla `pf-pkg-platform-go` `v0.1.20` (ver `go.mod`).
 Pendientes de producto o plataforma al final de este documento.
 
 Idioma: prosa, comentarios y commits en español (México); identificadores en
@@ -179,8 +179,9 @@ temporal hasta las credenciales de Cognito; ver abajo), `JWKS_URL`, `JWT_AUDIENC
 revocaciones a las réplicas).
 `MENSAJERIA_DISPONIBLE_MINUTOS` es opcional (ver el final de este documento).
 `JWT_ISSUER` es obligatoria, igual que en `core`: un token con otro `iss` se
-rechaza (el verificador de plataforma no lo valida; la guarda vive en
-`verificadorConEmisor`).
+rechaza (`auth.ConEmisor` de plataforma `v0.1.20`). Plataforma también rechaza el
+token con `token_use` distinto de `access`, como el ID token de Cognito
+(DEC-188 #2); el token sin `token_use` (Keycloak en local) pasa.
 
 `IDENTIDAD_SERVICE_TOKEN` **no es un valor opaco**: es un JWT que `GET
 /api/v1/alcances` de identidad debe aceptar, porque esa ruta va detrás del mismo

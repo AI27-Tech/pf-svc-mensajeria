@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 2026-12-29 13:35 — Sube `pf-pkg-platform-go` a `v0.1.20`: el verificador exige `iss` y rechaza el ID token de Cognito (E4-T12, DEC-188 #2)
+
+**Para quién:** quien despliega `mensajeria` con Cognito y quien mantiene `cmd/mensajeria`.
+
+**Resumen:** la guarda de `iss` deja de vivir en un envoltorio propio (`verificadorConEmisor`, copia de `core`) y pasa al verificador de plataforma con `auth.ConEmisor(JWT_ISSUER)`. Con `v0.1.20`, plataforma además rechaza siempre un token cuyo `token_use` no es `access`, así que el ID token de Cognito ya no entra. No se usa `auth.ConTokenUseAccess()`: rechazaría el token sin `token_use`, y Keycloak en local no lo emite. `JWT_ISSUER` sigue obligatoria al arrancar.
+
+**Cambios:**
+- `go.mod`/`go.sum`: `pf-pkg-platform-go` `v0.1.19` → `v0.1.20`. `golang-jwt/jwt/v5` pasa de indirecta a directa (la usa la prueba nueva), misma versión. Ningún otro módulo `AI27-Tech` cambia.
+- `cmd/mensajeria/main.go`: `nuevoVerificador` arma `auth.NewVerifier(..., auth.ConEmisor(os.Getenv("JWT_ISSUER")))`; se borra `verificadorConEmisor`.
+- `cmd/mensajeria/main_test.go`: `TestVerificadorConEmisor` (claims falsos) se sustituye por `TestNuevoVerificadorExigeEmisorYAccessToken`, con tokens RS256 firmados contra un JWKS de prueba: acepta el `iss` esperado (con y sin `token_use`) y rechaza otro `iss`, el token sin `iss` y el ID token (`token_use=id`).
+- `README.md`: versión de plataforma y descripción de la guarda de `iss`.
+
+**Pruebas:** gofmt, build, vet, `go test ./...` y arch-test@v0.1.17 en verde. Mutación: sin `ConEmisor` la prueba nueva falla en «iss de otro emisor» y «sin iss».
+
+**Archivos modificados:** `go.mod`, `go.sum`, `cmd/mensajeria/main.go`, `cmd/mensajeria/main_test.go`, `README.md`, `CHANGELOG.md`
+
 ## 2026-12-23 15:30 — Comentarios de `cmd/mensajeria` al día: `core` ya no compone `mensajeria`
 
 **Para quién:** quien despliega `mensajeria` y quien lee `cmd/mensajeria`.
