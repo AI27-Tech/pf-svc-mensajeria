@@ -1,5 +1,47 @@
 # CHANGELOG
 
+## 2026-12-29 13:35 — Sube `pf-pkg-platform-go` a `v0.1.20`: el verificador exige `iss` y rechaza el ID token de Cognito (E4-T12, DEC-188 #2)
+
+**Para quién:** quien despliega `mensajeria` con Cognito y quien mantiene `cmd/mensajeria`.
+
+**Resumen:** la guarda de `iss` deja de vivir en un envoltorio propio (`verificadorConEmisor`, copia de `core`) y pasa al verificador de plataforma con `auth.ConEmisor(JWT_ISSUER)`. Con `v0.1.20`, plataforma además rechaza siempre un token cuyo `token_use` no es `access`, así que el ID token de Cognito ya no entra. No se usa `auth.ConTokenUseAccess()`: rechazaría el token sin `token_use`, y Keycloak en local no lo emite. `JWT_ISSUER` sigue obligatoria al arrancar.
+
+**Cambios:**
+- `go.mod`/`go.sum`: `pf-pkg-platform-go` `v0.1.19` → `v0.1.20`. `golang-jwt/jwt/v5` pasa de indirecta a directa (la usa la prueba nueva), misma versión. Ningún otro módulo `AI27-Tech` cambia.
+- `cmd/mensajeria/main.go`: `nuevoVerificador` arma `auth.NewVerifier(..., auth.ConEmisor(os.Getenv("JWT_ISSUER")))`; se borra `verificadorConEmisor`.
+- `cmd/mensajeria/main_test.go`: `TestVerificadorConEmisor` (claims falsos) se sustituye por `TestNuevoVerificadorExigeEmisorYAccessToken`, con tokens RS256 firmados contra un JWKS de prueba: acepta el `iss` esperado (con y sin `token_use`) y rechaza otro `iss`, el token sin `iss` y el ID token (`token_use=id`).
+- `README.md`: versión de plataforma y descripción de la guarda de `iss`.
+
+**Pruebas:** gofmt, build, vet, `go test ./...` y arch-test@v0.1.17 en verde. Mutación: sin `ConEmisor` la prueba nueva falla en «iss de otro emisor» y «sin iss».
+
+**Archivos modificados:** `go.mod`, `go.sum`, `cmd/mensajeria/main.go`, `cmd/mensajeria/main_test.go`, `README.md`, `CHANGELOG.md`
+
+## 2026-12-23 15:30 — Comentarios de `cmd/mensajeria` al día: `core` ya no compone `mensajeria`
+
+**Para quién:** quien despliega `mensajeria` y quien lee `cmd/mensajeria`.
+
+**Resumen:** tres comentarios decían que `core` todavía compone `mensajeria` (E0-T14 paso 2, ya hecho en `core` #136). El aviso «NO DESPLEGAR todavía» ahora nombra solo lo que sigue pendiente: el token de servicio real (hoy estático, atajo declarado; E0-T11 y E4). La regla de que el reemisor tenga nombre propio sigue igual, con su razón de fondo: una cola durable no se lee desde dos desplegables.
+
+**Cambios:**
+- `cmd/mensajeria/main.go`: comentario de cabecera y el de `nombreReemisor`.
+- `cmd/mensajeria/main_test.go`: comentario de `TestWorkersDelBusReemisorPropioYLatido`.
+- Solo comentarios; sin cambios de código.
+
+**Archivos modificados:** `cmd/mensajeria/main.go`, `cmd/mensajeria/main_test.go`, `CHANGELOG.md`
+
+## 2026-12-23 11:00 — README al estado real de `pf-msg-d`
+
+**Resumen:** el README seguía describiendo un scaffolding (sin rutas, emergencia y catch-up de bandeja como stub, contrato `tracer.7`) y que `core` componía `mensajeria`. Se alinea con el código de `-d`. Solo documentación.
+
+**Cambios:**
+- Quita el texto de scaffolding y las brechas contra `tracer.7`; fija `tracer.46` y plataforma `v0.1.19`.
+- Agrega las rutas de conversación, bandeja y emergencia y la tabla de consumidores durables (`catalogos`, `habilitada`, `cerrada`, `solicitud`, `roles`, `alcance`).
+- Corrige las tablas del esquema (22 en 13 migraciones), la sección de pruebas y CI y la de pendientes.
+- `mensajeria` es desplegable propio: `core` ya no la compone (E0-T14 paso 2, DEC-182). Se quita «no desplegar hasta E0-T14 1b / paso 2» de «Antes de desplegar».
+- Documenta `cmd/migrate` (`DB_ADMIN_URL`), `MENSAJERIA_DISPONIBLE_MINUTOS` y el HTTPS opcional con `HTTPS_ENABLED=true` (plataforma `v0.1.19`, DEC-186), con las llamadas entre servicios por el listener interno `:9443` del ALB y `*_BASE_URL` en `https://`.
+
+**Archivos modificados:** `README.md`, `CHANGELOG.md`
+
 ## 2026-12-22 16:00 — Sube `pf-pkg-platform-go` a `v0.1.19`: HTTPS opcional con `HTTPS_ENABLED=true` (DEC-186)
 
 **Resumen:** plataforma `v0.1.19` (tag sobre `38a1626` de `pf-platform-m`) hace que `server` sirva HTTPS cuando `HTTPS_ENABLED=true`, con certificado autofirmado en memoria y TLS 1.2 como mínimo. Sin la variable todo sigue en HTTP, así que este bump no cambia nada hasta que infraestructura la active. Sin cambios de código.
