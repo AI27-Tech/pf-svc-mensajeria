@@ -2,8 +2,13 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	idclient "github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/identidad"
 	"github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go/registro"
@@ -23,6 +29,7 @@ import (
 	mensajeria "github.com/AI27-Tech/pf-svc-mensajeria"
 	identidadhttp "github.com/AI27-Tech/pf-svc-mensajeria/adapters/http/identidad"
 	"github.com/AI27-Tech/pf-svc-mensajeria/internal/conversacion"
+	"github.com/golang-jwt/jwt/v5"
 )
 
 func TestRegistroDelContrato(t *testing.T) {
@@ -285,41 +292,85 @@ func TestRunExigeTokenDeServicioNoVacioYEmisor(t *testing.T) {
 	}
 }
 
-// claimsFijos es un verificador interno que acepta todo con los claims dados.
-type claimsFijos map[string]any
-
-func (c claimsFijos) VerifyToken(context.Context, string) (*auth.Claims, error) {
-	return &auth.Claims{Subject: "u1", Raw: c}, nil
+// jwksDePrueba sirve la clave pública de key bajo kid, como el JWKS del IdP.
+func jwksDePrueba(t *testing.T, kid string, key *rsa.PrivateKey) string {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{"keys": []map[string]string{{
+		"kid": kid, "kty": "RSA", "alg": "RS256",
+		"n": base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
+		"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv.URL
 }
 
-func TestVerificadorConEmisor(t *testing.T) {
-	const emisor = "http://kc/realms/ai27"
+// El verificador real de la raíz, con tokens firmados contra un JWKS de prueba:
+// acepta el `iss` de JWT_ISSUER y rechaza otro `iss`, el token sin `iss` y el ID
+// token de Cognito (`token_use=id`). El token sin `token_use` pasa (Keycloak).
+func TestNuevoVerificadorExigeEmisorYAccessToken(t *testing.T) {
+	const (
+		kid    = "clave-1"
+		aud    = "ai27-interno"
+		emisor = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_prueba"
+	)
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envAudiencia, aud)
+	t.Setenv(envEmisor, emisor)
+	v := nuevoVerificador(jwksDePrueba(t, kid, key))
+
+	firmar := func(extra jwt.MapClaims) string {
+		c := jwt.MapClaims{"sub": "u1", "rol": "monitorista", "aud": aud, "exp": time.Now().Add(time.Hour).Unix()}
+		for k, val := range extra {
+			if val == nil {
+				delete(c, k)
+				continue
+			}
+			c[k] = val
+		}
+		tok := jwt.NewWithClaims(jwt.SigningMethodRS256, c)
+		tok.Header["kid"] = kid
+		s, err := tok.SignedString(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
 	casos := []struct {
 		nombre string
-		raw    claimsFijos
+		extra  jwt.MapClaims
 		acepta bool
 	}{
-		{"iss esperado", claimsFijos{"iss": emisor}, true},
-		{"iss de otro realm", claimsFijos{"iss": "http://kc/realms/master"}, false},
-		{"sin iss", claimsFijos{}, false},
+		{"access token con iss esperado", jwt.MapClaims{"iss": emisor, "token_use": "access"}, true},
+		{"sin token_use (Keycloak)", jwt.MapClaims{"iss": emisor}, true},
+		{"iss de otro emisor", jwt.MapClaims{"iss": "http://kc/realms/master", "token_use": "access"}, false},
+		{"sin iss", jwt.MapClaims{"token_use": "access"}, false},
+		{"ID token de Cognito", jwt.MapClaims{"iss": emisor, "token_use": "id"}, false},
 	}
 	for _, c := range casos {
 		t.Run(c.nombre, func(t *testing.T) {
-			v := verificadorConEmisor{Authenticator: c.raw, emisor: emisor}
-			claims, err := v.VerifyToken(context.Background(), "tok")
+			claims, err := v.VerifyToken(context.Background(), firmar(c.extra))
 			if c.acepta && (err != nil || claims.Subject != "u1") {
 				t.Fatalf("se esperaba aceptar: %v", err)
 			}
 			if !c.acepta && err == nil {
-				t.Fatal("se esperaba rechazo por iss")
+				t.Fatal("se esperaba rechazo")
 			}
 		})
 	}
 }
 
 // El reemisor de mensajeria no puede compartir cola con el de core
-// ("reemisor-broadcast"): mientras core componga mensajeria, una cola no se lee
-// desde dos desplegables.
+// ("reemisor-broadcast"): una cola durable no se lee desde dos desplegables.
 func TestWorkersDelBusReemisorPropioYLatido(t *testing.T) {
 	if nombreReemisor == "reemisor-broadcast" {
 		t.Fatal("el consumidor del reemisor debe diferir del de core")
